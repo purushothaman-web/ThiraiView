@@ -1,101 +1,292 @@
-import React from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { Play, Info } from 'lucide-react';
-import { motion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
+import { ChevronLeft, ChevronRight, Shuffle, RefreshCw, Film } from 'lucide-react';
+import { getBackdropUrl, getPosterUrl, formatRuntime, hasNonLatinScript } from '../utils/media';
+import { useSession } from '../context/SessionContext';
+import ShareAction from './ShareAction';
+import { EASE_CINEMA } from '../motion/variants';
 
-const HeroBanner = ({ movie }) => {
-  if (!movie) return null;
+export default function HeroBanner({
+  items = [],
+  loading = false,
+  error = null,
+  onRetry,
+}) {
+  const { effectiveMotion } = useSession();
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [failedImages, setFailedImages] = useState(() => new Set());
+  const touchStartX = useRef(null);
 
-  const backdropUrl = movie.backdropPath 
-    ? `https://image.tmdb.org/t/p/original${movie.backdropPath}`
-    : null;
+  const count = items.length;
+  const safeIndex = count > 0 ? activeIndex % count : 0;
+  const active = count > 0 ? items[safeIndex] : null;
 
-  // Stagger variants for the text content
-  const containerVariants = {
-    hidden: { opacity: 0 },
-    show: {
-      opacity: 1,
-      transition: { staggerChildren: 0.1, delayChildren: 0.2 }
+  useEffect(() => {
+    if (activeIndex >= count && count > 0) {
+      setActiveIndex(0);
+    }
+  }, [count, activeIndex]);
+
+  const goPrev = () => {
+    if (count <= 1) return;
+    setActiveIndex((i) => (i - 1 + count) % count);
+  };
+
+  const goNext = () => {
+    if (count <= 1) return;
+    setActiveIndex((i) => (i + 1) % count);
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      goPrev();
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      goNext();
     }
   };
 
-  const itemVariants = {
-    hidden: { opacity: 0, y: 30 },
-    show: { opacity: 1, y: 0, transition: { type: "spring", stiffness: 100, damping: 20 } }
+  const handleTouchStart = (e) => {
+    touchStartX.current = e.touches?.[0]?.clientX ?? null;
   };
 
-  return (
-    <div className="relative w-full overflow-hidden h-screen min-h-[700px] md:min-h-[850px] flex items-center bg-[#050505]">
-      {/* Background Image with Ken Burns Effect */}
-      <div className="absolute inset-0 z-0">
-        {backdropUrl && (
-          <motion.img 
-            initial={{ scale: 1.1 }}
-            animate={{ scale: 1 }}
-            transition={{ duration: 15, ease: "linear" }}
-            src={backdropUrl} 
-            alt={movie.title} 
-            className="w-full h-full object-cover opacity-80"
-          />
-        )}
-        
-        {/* Cinematic Gradient Overlays */}
-        <div className="absolute inset-0 bg-gradient-to-r from-[#050505] via-[#050505]/70 to-transparent"></div>
-        <div className="absolute inset-0 bg-gradient-to-t from-[#050505] via-transparent to-transparent"></div>
-        <div className="absolute inset-0 bg-gradient-to-b from-[#050505]/60 via-transparent to-transparent"></div>
-      </div>
+  const handleTouchEnd = (e) => {
+    if (touchStartX.current === null) return;
+    const endX = e.changedTouches?.[0]?.clientX ?? null;
+    if (endX === null) return;
+    const diff = touchStartX.current - endX;
+    if (Math.abs(diff) > 40) {
+      if (diff > 0) goNext();
+      else goPrev();
+    }
+    touchStartX.current = null;
+  };
 
-      {/* Content */}
-      <div className="relative z-10 w-full container mx-auto px-4 md:px-12 py-32 md:py-20 flex flex-col justify-end md:justify-center h-full">
-        <motion.div 
-          variants={containerVariants}
-          initial="hidden"
-          animate="show"
-          className="max-w-3xl space-y-6 pb-20 md:pb-28 lg:pb-32 mt-16 md:mt-0"
-        >
-          <motion.h1 
-            variants={itemVariants}
-            className="text-5xl md:text-7xl lg:text-8xl font-display font-bold text-white drop-shadow-[0_0_30px_rgba(0,0,0,0.8)] leading-[1.1] md:leading-[1.05]"
-          >
-            {movie.title}
-          </motion.h1>
-          
-          <motion.div variants={itemVariants} className="flex flex-wrap items-center gap-4 text-gray-200 text-sm md:text-base font-medium font-display tracking-widest uppercase">
-            <span className="text-brand-yellow font-bold flex items-center gap-1 bg-brand-yellow/10 px-3 py-1.5 rounded-sm border border-brand-yellow/20 backdrop-blur-md">
-              <span className="text-lg">★</span> {movie.voteAverage?.toFixed(1)}
-            </span>
-            <span className="bg-white/5 border border-white/10 px-3 py-1.5 rounded-sm backdrop-blur-md">{movie.releaseDate?.split('-')[0]}</span>
-            {movie.adult && <span className="border border-white/20 px-3 py-1.5 rounded-sm text-xs bg-red-900/40 text-red-100 backdrop-blur-md">18+</span>}
-          </motion.div>
+  if (loading) {
+    return (
+      <section
+        aria-label="Tonight's premiere"
+        className="relative min-h-[76svh] md:min-h-[82svh] bg-[#151617] animate-pulse flex items-end pb-14"
+      >
+        <div className="w-full max-w-[1480px] mx-auto px-4 sm:px-6 min-[1121px]:px-[6vw] space-y-4">
+          <div className="h-3 w-36 bg-white/10 rounded" />
+          <div className="h-16 w-2/3 max-w-xl bg-white/10 rounded" />
+          <div className="h-4 w-1/2 max-w-md bg-white/10 rounded" />
+        </div>
+      </section>
+    );
+  }
 
-          <motion.p 
-            variants={itemVariants}
-            className="text-base md:text-xl text-gray-300 line-clamp-3 drop-shadow-xl max-w-2xl leading-relaxed font-light"
-          >
-            {movie.overview}
-          </motion.p>
-
-          <motion.div variants={itemVariants} className="flex flex-col sm:flex-row items-start sm:items-center gap-4 pt-8">
-<Link
-  to={`/movies/${movie.sourceId}`}
-  className="w-full sm:w-auto flex items-center justify-center gap-3 
-             bg-gray-100 text-gray-800 px-8 py-4 rounded-full 
-             hover:bg-gray-200 hover:text-gray-900 
-             transition-colors font-display font-medium text-base md:text-lg"
->
-  <Play fill="currentColor" size={22} className="ml-1" /> Play Now
-</Link>
-            <Link 
-              to={`/movies/${movie.sourceId}`}
-              className="w-full sm:w-auto flex items-center justify-center gap-3 bg-white/10 backdrop-blur-md text-white px-8 py-4 rounded-full hover:bg-white/20 transition-colors font-display font-medium text-base md:text-lg border border-white/10"
-            >
-              <Info size={24} /> More Info
+  if (error || !active) {
+    return (
+      <section
+        aria-label="Tonight's premiere"
+        className="relative min-h-[60svh] bg-[#151617] border-b border-white/10 flex items-center pt-24 pb-12"
+      >
+        <div className="w-full max-w-[1480px] mx-auto px-4 sm:px-6 min-[1121px]:px-[6vw]">
+          <p className="eyebrow mb-2">Tonight&apos;s Premiere</p>
+          <h1 className="font-display text-5xl sm:text-7xl text-[#fbf7ef] mb-3">
+            CINEMA DISCOVERY
+          </h1>
+          <p className="text-sm text-[#b5b6ba] max-w-md mb-6">
+            {error || 'Featured premiere titles are temporarily unavailable. You can retry or explore the catalogue below.'}
+          </p>
+          <div className="flex flex-wrap gap-3">
+            {onRetry && (
+              <button type="button" onClick={onRetry} className="cta-amber">
+                <RefreshCw size={16} aria-hidden="true" />
+                <span>Retry premiere</span>
+              </button>
+            )}
+            <Link to="/explore" className="btn-ghost">
+              Explore tools
             </Link>
-          </motion.div>
-        </motion.div>
-      </div>
-    </div>
-  );
-};
+          </div>
+        </div>
+      </section>
+    );
+  }
 
-export default HeroBanner;
+  const rawBackdrop = getBackdropUrl(active.backdropPath, 'w1280') || getPosterUrl(active.posterPath, 'w780');
+  const backdropUrl = rawBackdrop && !failedImages.has(active.key) ? rawBackdrop : null;
+  const runtimeLabel = formatRuntime(active.runtime);
+  const primaryGenre = active.genres?.[0]?.name || null;
+  const nonLatin = hasNonLatinScript(active.title);
+  const ordinal = `${String(safeIndex + 1).padStart(2, '0')} / ${String(count).padStart(2, '0')}`;
+
+  return (
+    <section
+      aria-label="Tonight's premiere"
+      tabIndex={0}
+      onKeyDown={handleKeyDown}
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+      className="relative min-h-[76svh] md:min-h-[82svh] flex items-end pt-24 pb-20 md:pb-12 overflow-hidden bg-[#0c0d0e] focus:outline-none"
+    >
+      <AnimatePresence mode="sync">
+        {backdropUrl ? (
+          <motion.img
+            key={active.key}
+            src={backdropUrl}
+            alt=""
+            aria-hidden="true"
+            fetchPriority="high"
+            onError={() => setFailedImages((prev) => new Set(prev).add(active.key))}
+            initial={effectiveMotion ? { opacity: 0 } : false}
+            animate={{ opacity: 0.78 }}
+            exit={effectiveMotion ? { opacity: 0 } : undefined}
+            transition={{ duration: effectiveMotion ? 0.45 : 0, ease: EASE_CINEMA }}
+            className="absolute inset-0 w-full h-[62svh] md:h-full object-cover object-center md:object-[70%_25%]"
+          />
+        ) : (
+          <div className="absolute inset-0 bg-gradient-to-br from-[#1b1917] via-[#0c0d0e] to-[#0c0d0e] flex items-center justify-end pr-[10vw] opacity-40">
+            <Film size={120} strokeWidth={1} className="text-[#ffad61]/30" aria-hidden="true" />
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Independent contrast scrims */}
+      <div className="absolute inset-0 bg-gradient-to-r from-[#0c0d0e] via-[#0c0d0e]/75 to-transparent pointer-events-none" />
+      <div className="absolute inset-0 bg-gradient-to-t from-[#0c0d0e] via-[#0c0d0e]/30 to-[#0c0d0e]/45 pointer-events-none" />
+
+      <div className="relative z-10 w-full max-w-[1480px] mx-auto px-4 sm:px-6 min-[1121px]:px-[6vw] flex flex-col lg:flex-row lg:items-end justify-between gap-8 pt-[20svh] md:pt-0">
+        {/* Left copy block */}
+        <div className="max-w-[540px]">
+          <p className="eyebrow mb-2.5">Tonight&apos;s Premiere</p>
+
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={active.key}
+              initial={effectiveMotion ? { opacity: 0, y: 14 } : false}
+              animate={{ opacity: 1, y: 0 }}
+              exit={effectiveMotion ? { opacity: 0, y: -8 } : undefined}
+              transition={{ duration: effectiveMotion ? 0.5 : 0, ease: EASE_CINEMA }}
+            >
+              <h1
+                className={`font-display text-[clamp(48px,8.5vw,136px)] text-[#fbf7ef] break-words ${
+                  nonLatin ? '' : 'font-display-latin'
+                }`}
+              >
+                {active.title}
+              </h1>
+
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-[#b5b6ba] mt-3">
+                {active.languageName && <span className="text-[#fbf7ef] font-semibold">{active.languageName}</span>}
+                {primaryGenre && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{primaryGenre}</span>
+                  </>
+                )}
+                {runtimeLabel && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{runtimeLabel}</span>
+                  </>
+                )}
+                {active.year && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{active.year}</span>
+                  </>
+                )}
+              </div>
+
+              {active.overview && (
+                <p className="text-sm sm:text-base text-[#fbf7ef]/85 leading-relaxed mt-4 max-w-[430px] line-clamp-3">
+                  {active.overview}
+                </p>
+              )}
+            </motion.div>
+          </AnimatePresence>
+
+          <div className="mt-6 flex flex-wrap items-center gap-3">
+            <Link to={`/movies/${active.sourceId}`} className="cta-amber">
+              Explore film
+            </Link>
+
+            <ShareAction
+              entity={{
+                type: 'movie',
+                sourceId: active.sourceId,
+                title: active.title,
+                text: `Tonight's premiere on ThiraiView: ${active.title}`,
+              }}
+              variant="icon"
+            />
+
+            <Link
+              to="/surprise"
+              aria-label="Surprise me with a random pick"
+              title="Surprise me"
+              className="inline-flex items-center justify-center w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-[#fbf7ef] transition-colors"
+            >
+              <Shuffle size={18} strokeWidth={1.8} aria-hidden="true" />
+            </Link>
+          </div>
+        </div>
+
+        {/* Right carousel controls + thumbnails */}
+        {count > 1 && (
+          <div className="flex flex-col items-start lg:items-end gap-3 shrink-0">
+            <div className="flex items-center gap-3">
+              <span className="text-xs font-bold tracking-widest text-[#b5b6ba] tabular-nums">
+                {ordinal}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={goPrev}
+                  aria-label="Previous premiere film"
+                  className="w-10 h-10 rounded-full bg-[#151617]/80 hover:bg-white/20 border border-white/15 flex items-center justify-center text-[#fbf7ef]"
+                >
+                  <ChevronLeft size={18} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={goNext}
+                  aria-label="Next premiere film"
+                  className="w-10 h-10 rounded-full bg-[#151617]/80 hover:bg-white/20 border border-white/15 flex items-center justify-center text-[#fbf7ef]"
+                >
+                  <ChevronRight size={18} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5 overflow-x-auto max-w-full pb-1" role="tablist" aria-label="Select premiere film">
+              {items.map((item, idx) => {
+                const isSelected = idx === safeIndex;
+                const thumbUrl = getBackdropUrl(item.backdropPath, 'w300') || getPosterUrl(item.posterPath, 'w185');
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    aria-label={`Show ${item.title}`}
+                    onClick={() => setActiveIndex(idx)}
+                    className={`relative w-24 sm:w-28 aspect-[1.52/1] rounded-lg overflow-hidden border-2 transition-all shrink-0 ${
+                      isSelected
+                        ? 'border-[#ffad61] scale-[1.03]'
+                        : 'border-white/15 opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    {thumbUrl ? (
+                      <img src={thumbUrl} alt="" className="w-full h-full object-cover" />
+                    ) : (
+                      <div className="w-full h-full bg-[#151617] flex items-center justify-center text-[10px] px-1 text-[#b5b6ba]">
+                        {item.title}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
