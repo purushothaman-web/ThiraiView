@@ -1,0 +1,44 @@
+name: ThiraiView Quality Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install Backend dependencies
+        working-directory: Backend
+        run: npm ci
+
+      - name: Install Frontend dependencies
+        working-directory: Frontend
+        run: npm ci
+
+      - name: Backend syntax check
+        run: |
+          node -c Backend/server.js
+          node -c Backend/routes/catalog.js
+          node -c Backend/services/catalogService.js
+          node -c Backend/services/timeSlotService.js
+          node -c Backend/services/moodService.js
+          node -c Backend/services/tmdbClient.js
+
+      - name: Frontend lint and production build
+        working-directory: Frontend
+        env:
+          VITE_SITE_URL: https://thiraiview.vercel.app
+        run: |
+          npm run lint
+          npm run build
+
+      - name: Run acceptance test suite
+        run: node --test tests/acceptance/*.test.mjs
