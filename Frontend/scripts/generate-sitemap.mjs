@@ -2,20 +2,31 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PUBLIC_ROUTES = ["/", "/login", "/register", "/forgot-password", "/reset-password"];
+const PUBLIC_ROUTES = [
+  "/",
+  "/explore",
+  "/movies",
+  "/series",
+  "/anime",
+  "/regional",
+  "/time-slot",
+  "/moods",
+  "/genre-blender",
+  "/cast-mixer",
+  "/compare",
+  "/surprise",
+  "/movie-night",
+  "/calendar",
+  "/preferences",
+];
 
 function normalizeBaseUrl(rawUrl) {
-  if (!rawUrl) {
-    throw new Error(
-      "Missing VITE_SITE_URL. Set it to your canonical production URL, e.g. https://devdesk.example.com"
-    );
-  }
-
+  const effective = rawUrl || "https://thiraiview.vercel.app";
   let parsedUrl;
   try {
-    parsedUrl = new URL(rawUrl);
+    parsedUrl = new URL(effective);
   } catch {
-    throw new Error(`Invalid VITE_SITE_URL: "${rawUrl}". Expected an absolute URL, e.g. https://devdesk.example.com`);
+    throw new Error(`Invalid VITE_SITE_URL: "${effective}". Expected an absolute URL.`);
   }
 
   const normalizedPath = parsedUrl.pathname.replace(/\/+$/, "");

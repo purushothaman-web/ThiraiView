@@ -1,23 +1,63 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://devdesk-ui.vercel.app/</loc>
-    <lastmod>2026-03-07</lastmod>
+    <loc>https://thiraiview.vercel.app/</loc>
+    <lastmod>2026-12-27</lastmod>
   </url>
   <url>
-    <loc>https://devdesk-ui.vercel.app/login</loc>
-    <lastmod>2026-03-07</lastmod>
+    <loc>https://thiraiview.vercel.app/explore</loc>
+    <lastmod>2026-12-27</lastmod>
   </url>
   <url>
-    <loc>https://devdesk-ui.vercel.app/register</loc>
-    <lastmod>2026-03-07</lastmod>
+    <loc>https://thiraiview.vercel.app/movies</loc>
+    <lastmod>2026-12-27</lastmod>
   </url>
   <url>
-    <loc>https://devdesk-ui.vercel.app/forgot-password</loc>
-    <lastmod>2026-03-07</lastmod>
+    <loc>https://thiraiview.vercel.app/series</loc>
+    <lastmod>2026-12-27</lastmod>
   </url>
   <url>
-    <loc>https://devdesk-ui.vercel.app/reset-password</loc>
-    <lastmod>2026-03-07</lastmod>
+    <loc>https://thiraiview.vercel.app/anime</loc>
+    <lastmod>2026-12-27</lastmod>
+  </url>
+  <url>
+    <loc>https://thiraiview.vercel.app/regional</loc>
+    <lastmod>2026-12-27</lastmod>
+  </url>
+  <url>
+    <loc>https://thiraiview.vercel.app/time-slot</loc>
+    <lastmod>2026-12-27</lastmod>
+  </url>
+  <url>
+    <loc>https://thiraiview.vercel.app/moods</loc>
+    <lastmod>2026-12-27</lastmod>
+  </url>
+  <url>
+    <loc>https://thiraiview.vercel.app/genre-blender</loc>
+    <lastmod>2026-12-27</lastmod>
+  </url>
+  <url>
+    <loc>https://thiraiview.vercel.app/cast-mixer</loc>
+    <lastmod>2026-12-27</lastmod>
+  </url>
+  <url>
+    <loc>https://thiraiview.vercel.app/compare</loc>
+    <lastmod>2026-12-27</lastmod>
+  </url>
+  <url>
+    <loc>https://thiraiview.vercel.app/surprise</loc>
+    <lastmod>2026-12-27</lastmod>
+  </url>
+  <url>
+    <loc>https://thiraiview.vercel.app/movie-night</loc>
+    <lastmod>2026-12-27</lastmod>
+  </url>
+  <url>
+    <loc>https://thiraiview.vercel.app/calendar</loc>
+    <lastmod>2026-12-27</lastmod>
+  </url>
+  <url>
+    <loc>https://thiraiview.vercel.app/preferences</loc>
+    <lastmod>2026-12-27</lastmod>
   </url>
 </urlset>

@@ -1,68 +1,37 @@
 # ThiraiView Backend API
 
-The backend for ThiraiView, built with Express.js and TMDB integration. It serves as a comprehensive movie catalog API with search and recommendation features, operating statelessly as a direct proxy to TMDB.
+Stateless CommonJS Express 5 API for ThiraiView, proxying and normalizing TMDB data with bounded in-memory caching, request coalescing, and concurrency limits.
 
-## 🚀 Key Features
+## Key Features
 
-- **Movie Discovery**: Search, filter, and browse movies via TMDB.
-- **Mood Analysis**: Custom algorithm maps user moods (Happy, Sad, Tense) to movie genres and attributes.
-- **Time Slot Matching**: Suggests movies that fit perfectly into a user's available time window.
-- **DNA Scoring**: Calculates distinct attribute scores (Action, Emotion, Tension) for movies.
+- **Typed Normalization**: Distinguishes `movie:<id>`, `tv:<id>`, and `person:<id>` with strict input validation (`utils/validators.js`) and safe error responses (`utils/errors.js`).
+- **Resilient TMDB Client**: Coalesces concurrent identical requests, enforces max 3 upstream concurrent fetches, retries transient failures once within deadline, and respects `429 Retry-After`.
+- **Time-Slot & Mood Engines**: Deterministic runtime planning (`timeSlotService.js`) including double-feature pairing, and explainable mood scoring (`moodService.js`).
+- **Observability**: Helmet, compression, CORS allowlist, rate limiting, Winston logging, Prometheus `/metrics`, and optional Sentry error tracking.
 
----
+## Setup
 
-## 🛠️ Setup
-
-1. **Install Dependencies**
-   ```bash
-   npm install
-   ```
-
-2. **Start Server**
-   ```bash
-   npm run dev
-   # Server runs on port 5000 by default
-   ```
-
----
-
-## ⚙️ Environment Variables (`.env`)
-
-```env
-PORT=5000
-TMDB_API_KEY="your_tmdb_v3_key"
-TMDB_BASE_URL="https://api.themoviedb.org/3"
-NODE_ENV="development"
-# Optional: FRONTEND_URL for CORS
+```bash
+npm ci
+cp .env.example .env
+# Add TMDB_API_KEY to .env
+npm run dev
 ```
 
----
+## Endpoints (`/catalog`)
 
-## 📡 API Endpoints
-
-### 🔍 Catalog & Search
-
-| Method | Endpoint | Description | Query Params |
-| :--- | :--- | :--- | :--- |
-| `GET` | `/catalog/search` | Search movies by title | `q`, `page`, `region`, `year` |
-| `GET` | `/catalog/autocomplete` | Quick search suggestions | `q` |
-| `GET` | `/catalog/movies/:sourceId` | Get detailed movie info | `sourceId` (e.g., `tmdb:550`) |
-| `GET` | `/catalog/collection/:type` | Get curated lists | `type` (`trending`, `top_rated`, `upcoming`, `action`, `comedy`, `indian`, `anime`) |
-
-### 🎭 Recommendations & Discovery
-
-| Method | Endpoint | Description | Query Params |
-| :--- | :--- | :--- | :--- |
-| `GET` | `/catalog/moods` | Get movies by mood | `mood` (Happy, Sad...), `energy` (High/Low), `pace` (Fast/Slow) |
-| `GET` | `/catalog/time-slot` | Find movies by duration | `minutesAvailable`, `region` |
-| `GET` | `/catalog/dna/:sourceId` | Get movie attribute scores | `sourceId` |
-| `GET` | `/catalog/multi` | Fetch multiple movies by ID | `ids` (comma-separated list of `tmdb:ID`) |
-
----
-
-## 📦 Services
-
-- **`catalogService.js`**: Core logic for searching and retrieving movie details directly from TMDB.
-- **`timeSlotService.js`**: Algorithms for matching movies to time constraints.
-- **`tmdbClient.js`**: Axial client for TMDB API interactions.
-
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/catalog/collection/:type` | Curated movie or TV collections |
+| `GET` | `/catalog/browse` | Paginated catalogue (`movie`, `tv`, `anime`, `indian`) |
+| `GET` | `/catalog/movies/:sourceId` | Normalized movie detail, credits, videos, offers, similar |
+| `GET` | `/catalog/dna/:sourceId` | 5-axis Film DNA vector and percentages |
+| `GET` | `/catalog/series/:sourceId` | Normalized TV series detail & season summaries |
+| `GET` | `/catalog/series/:sourceId/seasons/:number` | Season episodes with exact runtimes & air dates |
+| `GET` | `/catalog/people/search` & `/catalog/people/:id` | People search and merged-role filmography |
+| `GET` | `/catalog/search` & `/catalog/autocomplete` | Movie, TV, and multi-entity search |
+| `GET` | `/catalog/time-slot` | Single and double-feature time-window planner |
+| `GET` | `/catalog/moods` | Explainable mood-ranked titles |
+| `GET` | `/catalog/discover/cast` & `/catalog/genres` | Cast/director mixer and genre blender |
+| `GET` | `/catalog/multi` | Multi-title lookup (`?keys=movie:42,tv:42`) |
+| `GET` | `/catalog/calendar` | Monthly regional film & TV premiere calendar |
