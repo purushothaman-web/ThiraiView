@@ -1,96 +1,136 @@
 import React from 'react';
+import { motion } from 'framer-motion';
+import { useSession } from '../context/SessionContext';
+import { EASE_CINEMA } from '../motion/variants';
 
-const RadarChart = ({ data, size = 300 }) => {
-  // data = { action: 0.9, emotion: 0.2, ... }
-  const keys = Object.keys(data);
-  const values = Object.values(data);
-  const count = keys.length;
-  const radius = size / 2 - 40; // padding
+const AXES = [
+  { key: 'action', label: 'Action' },
+  { key: 'emotion', label: 'Emotion' },
+  { key: 'tension', label: 'Tension' },
+  { key: 'thought', label: 'Thought' },
+  { key: 'lighthearted', label: 'Lightheartedness' },
+];
+
+export default function RadarChart({ vector, percentages }) {
+  const { effectiveMotion } = useSession();
+
+  if (!vector) return null;
+
+  const size = 280;
   const center = size / 2;
+  const radius = 92;
+  const angleStep = (Math.PI * 2) / AXES.length;
 
-  // Helper to calculate coordinates
-  const getCoordinates = (value, index) => {
-    const angle = (Math.PI * 2 * index) / count - Math.PI / 2;
-    const x = center + Math.cos(angle) * radius * value;
-    const y = center + Math.sin(angle) * radius * value;
-    return { x, y };
+  const pointAt = (idx, ratio) => {
+    const angle = -Math.PI / 2 + idx * angleStep;
+    return [
+      center + Math.cos(angle) * radius * ratio,
+      center + Math.sin(angle) * radius * ratio,
+    ];
   };
 
-  // Generate polygon points
-  const points = values.map((v, i) => {
-    const { x, y } = getCoordinates(v, i);
-    return `${x},${y}`;
+  const polygonPoints = AXES.map((axis, i) => {
+    const val = Math.min(Math.max(Number(vector[axis.key] ?? 0), 0), 1);
+    const [x, y] = pointAt(i, val);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
   }).join(' ');
 
-  // Background polygons (grid)
-  const gridLevels = [0.2, 0.4, 0.6, 0.8, 1];
+  const rings = [0.25, 0.5, 0.75, 1];
 
   return (
-    <div className="relative flex justify-center items-center">
-      <svg width={size} height={size} className="overflow-visible">
-        {/* Grid */}
-        {gridLevels.map((level) => (
-          <polygon
-            key={level}
-            points={values.map((_, i) => {
-              const { x, y } = getCoordinates(level, i);
-              return `${x},${y}`;
-            }).join(' ')}
-            fill="none"
-            stroke="#333"
-            strokeWidth="1"
-            className="opacity-50"
-          />
-        ))}
-
-        {/* Axes */}
-        {keys.map((key, i) => {
-          const { x, y } = getCoordinates(1.1, i); // Labels slightly outside
-          const start = getCoordinates(0, i);
-          const end = getCoordinates(1, i);
-          return (
-            <g key={key}>
-              <line x1={start.x} y1={start.y} x2={end.x} y2={end.y} stroke="#333" strokeWidth="1" />
-              <text
-                x={x}
-                y={y}
-                textAnchor="middle"
-                dominantBaseline="middle"
-                fill="#888"
-                fontSize="12"
-                fontWeight="bold"
-                className="uppercase tracking-wider"
-              >
-                {key}
-              </text>
-            </g>
-          );
-        })}
-
-        {/* Data Polygon */}
-        <polygon
-          points={points}
-          fill="rgba(255, 215, 0, 0.2)"
-          stroke="#FFD700"
-          strokeWidth="2"
-          className="drop-shadow-lg filter"
+    <div className="grid grid-cols-1 md:grid-cols-[280px_1fr] gap-6 items-center">
+      <div className="flex justify-center">
+        <svg
+          width={size}
+          height={size}
+          viewBox={`0 0 ${size} ${size}`}
+          role="img"
+          aria-label="Film DNA five-axis chart"
+          className="overflow-visible"
         >
-          <animate attributeName="points" dur="1s" repeatCount="1" from={values.map((_, i) => {
-             const { x, y } = getCoordinates(0, i);
-             return `${x},${y}`;
-          }).join(' ')} to={points} />
-        </polygon>
+          {rings.map((r) => {
+            const ringPts = AXES.map((_, i) => pointAt(i, r).map(n => n.toFixed(1)).join(',')).join(' ');
+            return (
+              <polygon
+                key={r}
+                points={ringPts}
+                fill="none"
+                stroke="rgba(255,255,255,0.12)"
+                strokeWidth="1"
+              />
+            );
+          })}
 
-        {/* Data Points */}
-        {values.map((v, i) => {
-          const { x, y } = getCoordinates(v, i);
-          return (
-             <circle key={i} cx={x} cy={y} r="4" fill="#FFD700" className="animate-pulse" />
-          );
-        })}
-      </svg>
+          {AXES.map((axis, i) => {
+            const [x2, y2] = pointAt(i, 1);
+            const [lx, ly] = pointAt(i, 1.2);
+            return (
+              <g key={axis.key}>
+                <line
+                  x1={center}
+                  y1={center}
+                  x2={x2}
+                  y2={y2}
+                  stroke="rgba(255,255,255,0.14)"
+                  strokeWidth="1"
+                />
+                <text
+                  x={lx}
+                  y={ly}
+                  textAnchor="middle"
+                  dominantBaseline="middle"
+                  fill="#b5b6ba"
+                  fontSize="11"
+                  fontWeight="600"
+                >
+                  {axis.label === 'Lightheartedness' ? 'Light' : axis.label}
+                </text>
+              </g>
+            );
+          })}
+
+          <motion.polygon
+            points={polygonPoints}
+            fill="rgba(255, 173, 97, 0.24)"
+            stroke="#ffad61"
+            strokeWidth="2"
+            initial={effectiveMotion ? { opacity: 0, scale: 0.7 } : false}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: effectiveMotion ? 0.6 : 0, ease: EASE_CINEMA }}
+            style={{ transformOrigin: `${center}px ${center}px` }}
+          />
+        </svg>
+      </div>
+
+      {/* Adjacent accessible numerical table */}
+      <div className="space-y-2.5">
+        <table className="w-full text-sm border-collapse">
+          <caption className="sr-only">Film DNA scores out of 100</caption>
+          <tbody>
+            {AXES.map((axis) => {
+              const pct = percentages?.[axis.key] ?? Math.round((vector[axis.key] ?? 0) * 100);
+              return (
+                <tr key={axis.key} className="border-b border-white/10 last:border-b-0">
+                  <th scope="row" className="py-2 text-left font-semibold text-[#fbf7ef] w-36">
+                    {axis.label}
+                  </th>
+                  <td className="py-2 px-2 w-full">
+                    <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#ffad61]"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </td>
+                  <td className="py-2 text-right font-bold text-[#ffad61] tabular-nums w-12">
+                    {pct}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
-};
-
-export default RadarChart;
+}
