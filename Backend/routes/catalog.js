@@ -5,7 +5,16 @@ const timeSlotService = require('../services/timeSlotService');
 const moodService = require('../services/moodService');
 const { CatalogError } = require('../utils/errors');
 
+// Allow Vercel Edge / CDN caching on read-only catalog responses; errors override to no-store
+router.use((req, res, next) => {
+  if (req.method === 'GET') {
+    res.set('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+  }
+  next();
+});
+
 function handleRouteError(res, err) {
+  res.set('Cache-Control', 'no-store');
   if (err instanceof CatalogError) {
     if (err.retryAfter) {
       res.set('Retry-After', String(err.retryAfter));
