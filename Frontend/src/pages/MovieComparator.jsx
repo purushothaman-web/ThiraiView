@@ -1,305 +1,400 @@
-import React, { useState } from "react";
-import apiClient from "../api/axiosInstance";
-import { Search, X, Scale } from "lucide-react";
-import { Link } from "react-router-dom";
-import { motion, AnimatePresence } from "framer-motion";
+import React, { useState, useEffect, useMemo } from 'react';
+import { useSearchParams, Link } from 'react-router-dom';
+import { Search, X, Users, RefreshCw } from 'lucide-react';
+import { fetchAutocomplete, fetchMultiByKeys } from '../api/catalogApi';
+import { useSession } from '../context/SessionContext';
+import {
+  parseTypedKey,
+  getDetailPath,
+  getPosterUrl,
+  formatRuntime,
+  formatEpisodeRuntimeRange,
+} from '../utils/media';
+import { RouteShell, EmptyState } from '../components/StateViews';
+import ShareAction from '../components/ShareAction';
+import CapacityConflictModal from '../components/CapacityConflictModal';
 
-const pageVariants = {
-  initial: { opacity: 0, y: 20 },
-  in: { opacity: 1, y: 0, transition: { duration: 0.4, ease: "easeOut" } },
-  out: { opacity: 0, y: -20, transition: { duration: 0.3, ease: "easeIn" } }
-};
+export default function MovieComparator() {
+  const { preferences, compareKeys, setCompareKeys, removeCompareKey, replaceCompareKey } = useSession();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-const MovieComparator = () => {
-  const [searchLeft, setSearchLeft] = useState("");
-  const [searchRight, setSearchRight] = useState("");
-  const [movieLeft, setMovieLeft] = useState(null);
-  const [movieRight, setMovieRight] = useState(null);
-  const [suggestionsLeft, setSuggestionsLeft] = useState([]);
-  const [suggestionsRight, setSuggestionsRight] = useState([]);
+  const [query, setQuery] = useState('');
+  const [suggestions, setSuggestions] = useState([]);
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [omittedNotice, setOmittedNotice] = useState(null);
+  const [pendingReplaceKey, setPendingReplaceKey] = useState(null);
 
-  const search = async (q, setSuggestions) => {
-    if (q.length < 3) {
+  useEffect(() => {
+    document.title = 'Compare — ThiraiView';
+  }, []);
+
+  // Sync URL ?keys= -> SessionContext on mount
+  useEffect(() => {
+    const raw = searchParams.get('keys');
+    if (!raw) return;
+    const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
+    const valid = [];
+    const seen = new Set();
+    let skipped = 0;
+
+    for (const p of parts) {
+      const parsed = parseTypedKey(p);
+      if (parsed && !seen.has(parsed.key) && valid.length < 4) {
+        seen.add(parsed.key);
+        valid.push(parsed.key);
+      } else {
+        skipped += 1;
+      }
+    }
+    if (skipped > 0) {
+      setOmittedNotice(`${skipped} invalid, duplicate, or excess key(s) were omitted.`);
+    }
+    if (valid.length > 0) {
+      setCompareKeys(valid);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Keep URL synced with compareKeys
+  useEffect(() => {
+    if (compareKeys.length > 0) {
+      setSearchParams({ keys: compareKeys.join(',') }, { replace: true });
+    } else {
+      setSearchParams({}, { replace: true });
+    }
+  }, [compareKeys, setSearchParams]);
+
+  // Hydrate compareKeys
+  const hydrate = () => {
+    if (compareKeys.length === 0) {
+      setItems([]);
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    fetchMultiByKeys(compareKeys, { region: preferences.region, signal: controller.signal })
+      .then((res) => {
+        setItems(res || []);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (err?.code === 'ERR_CANCELED') return;
+        setLoading(false);
+      });
+    return () => controller.abort();
+  };
+
+  useEffect(() => {
+    return hydrate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [compareKeys, preferences.region]);
+
+  // Autocomplete
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
       setSuggestions([]);
       return;
     }
-    try {
-       const res = await apiClient.get(`/catalog/autocomplete?q=${q}`);
-       setSuggestions(res.data);
-    } catch(err) {
-       console.error(err);
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      fetchAutocomplete(trimmed, { type: 'multi', signal: controller.signal })
+        .then((res) => setSuggestions(res || []))
+        .catch(() => {});
+    }, 220);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query]);
+
+  const handleSelectSuggestion = (item) => {
+    setQuery('');
+    setSuggestions([]);
+    if (compareKeys.includes(item.key)) return;
+    if (compareKeys.length >= 4) {
+      setPendingReplaceKey(item.key);
+      return;
     }
+    setCompareKeys((prev) => [...prev, item.key]);
   };
 
-  const selectMovie = async (movie, side) => {
-    try {
-      const res = await apiClient.get(`/catalog/movies/${movie.sourceId}`);
-      if (side === "left") {
-        setMovieLeft(res.data);
-        setSuggestionsLeft([]);
-        setSearchLeft("");
-      } else {
-        setMovieRight(res.data);
-        setSuggestionsRight([]);
-        setSearchRight("");
-      }
-    } catch (err) {
-       console.error("Failed to load movie details", err);
-    }
-  };
+  // Local comparison highlights (ties remain tied)
+  const highlights = useMemo(() => {
+    const validMovies = items.filter((i) => !i.unavailable && i.mediaType === 'movie' && typeof i.runtime === 'number');
+    const minRuntime = validMovies.length >= 2 ? Math.min(...validMovies.map((m) => m.runtime)) : null;
+
+    const rated = items.filter((i) => !i.unavailable && typeof i.voteAverage === 'number');
+    const maxRating = rated.length >= 2 ? Math.max(...rated.map((r) => r.voteAverage)) : null;
+
+    const prefLang = preferences.preferredLanguage !== 'all' ? preferences.preferredLanguage.split('-')[0] : null;
+    return { minRuntime, maxRating, prefLang };
+  }, [items, preferences.preferredLanguage]);
 
   return (
-    <motion.div 
-      variants={pageVariants}
-      initial="initial"
-      animate="in"
-      exit="out"
-      className="bg-[#050505] min-h-screen pt-28 pb-20 px-4 md:px-12 relative z-10"
-    >
-      <div className="max-w-7xl mx-auto">
-        <div className="text-center py-10 mb-8">
-          <motion.h1 
-            initial={{ opacity: 0, y: -20 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="text-5xl md:text-7xl font-display font-medium mb-6 text-white uppercase tracking-wider drop-shadow-md"
-          >
-            Movie <span className="text-brand-yellow font-bold">Comparator</span>
-          </motion.h1>
-          <motion.p 
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.1 }}
-            className="text-gray-400 text-lg md:text-xl font-light"
-          >
-            See how cinematic titans stack up side-by-side.
-          </motion.p>
+    <RouteShell className="max-w-[1480px] mx-auto px-4 sm:px-6 min-[1121px]:px-[6vw] py-10 pb-24 space-y-8">
+      <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="space-y-2">
+          <p className="eyebrow">Side-by-Side Decision</p>
+          <h1 className="font-display text-5xl sm:text-7xl text-[#fbf7ef]">COMPARE</h1>
+          <p className="text-sm text-[#b5b6ba]">
+            Compare 2 to 4 films or TV series side by side, then share or send them straight to Movie Night.
+          </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-8 lg:gap-16 items-start relative mb-16">
-          {/* Center VS Badge */}
-          <div className="absolute left-1/2 top-10 md:top-1/2 -translate-x-1/2 md:-translate-y-1/2 z-30 hidden md:flex items-center justify-center pointer-events-none">
-            <div className="bg-[#0a0a0a] p-3 rounded-full shadow-2xl border border-white/10">
-              <div className="bg-brand-yellow text-brand-black font-display font-black text-3xl w-20 h-20 flex items-center justify-center rounded-full shadow-[0_0_30px_rgba(255,215,0,0.3)]">
-                 VS
-              </div>
-            </div>
-          </div>
-
-          {/* Left Side Container */}
-          <motion.div 
-            initial={{ opacity: 0, x: -30 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ delay: 0.2 }}
-            className="bg-white/5 backdrop-blur-xl p-8 md:p-12 rounded-[2.5rem] shadow-2xl border border-white/5 min-h-[500px] flex flex-col relative overflow-visible"
-          >
-             <div className="absolute -top-4 left-1/2 -translate-x-1/2 bg-brand-yellow text-brand-black text-sm font-display font-bold px-6 py-1.5 rounded-full border border-brand-yellow/50 uppercase tracking-widest shadow-[0_0_15px_rgba(255,215,0,0.3)]">
-                Contender A
-             </div>
-             
-             {!movieLeft ? (
-               <div className="relative flex-1 flex flex-col justify-center max-w-sm mx-auto w-full">
-                  <div className="mb-8 text-center">
-                    <div className="w-24 h-24 bg-black/40 rounded-full mx-auto flex items-center justify-center mb-6 border border-white/5 shadow-inner">
-                      <Search className="text-gray-500" size={36} />
-                    </div>
-                    <h3 className="text-white font-display font-medium text-2xl tracking-wide">Select a Movie</h3>
-                  </div>
-                  
-                  <div className="relative group z-40">
-                    <Search className="absolute left-6 top-4 text-gray-400 group-focus-within:text-brand-yellow transition-colors" size={24} />
-                    <input 
-                      type="text" 
-                      placeholder="Search title..."
-                      className="w-full py-4 pl-16 pr-6 rounded-full bg-black/60 border border-white/10 text-white font-display text-lg focus:border-brand-yellow focus:ring-1 focus:ring-brand-yellow transition-all placeholder-gray-600 shadow-inner"
-                      value={searchLeft}
-                      onChange={(e) => {
-                        setSearchLeft(e.target.value);
-                        search(e.target.value, setSuggestionsLeft);
-                      }}
-                    />
-                    
-                    <AnimatePresence>
-                      {suggestionsLeft.length > 0 && (
-                        <motion.div 
-                          initial={{ opacity: 0, y: 10 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={{ opacity: 0, y: 10 }}
-                          className="absolute top-16 left-0 w-full bg-[#111] shadow-2xl rounded-2xl z-50 overflow-hidden border border-white/10 max-h-72 overflow-y-auto"
-                        >
-                          {suggestionsLeft.map(m => (
-                            <div key={m.sourceId} onClick={() => selectMovie(m, "left")} className="p-4 hover:bg-white/5 cursor-pointer flex gap-4 items-center border-b border-white/5 last:border-none transition-colors">
-                              <img src={m.posterPath ? `https://image.tmdb.org/t/p/w92${m.posterPath}` : "/placeholder.png"} alt="" className="w-12 h-16 object-cover rounded flex-shrink-0 bg-gray-800" />
-                              <div className="overflow-hidden">
-                                <p className="font-display font-medium text-base text-gray-200 truncate">{m.title}</p>
-                                <p className="text-sm font-display text-brand-yellow tracking-wider mt-1">{m.year}</p>
-                              </div>
-                            </div>
-                          ))}
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </div>
-               </div>
-             ) : (
-               <MovieCard movie={movieLeft} onRemove={() => setMovieLeft(null)} color="text-brand-yellow" glowColor="rgba(255,215,0,0.2)" />
-             )}
-          </motion.div>
-
-          {/* Right Side Container */}
-          <motion.div 
-            initial={{ opacity: 0, x: 30 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ delay: 0.3 }}
-            className="bg-white/5 backdrop-blur-xl p-8 md:p-12 rounded-[2.5rem] shadow-2xl border border-white/5 min-h-[500px] flex flex-col relative overflow-visible"
-          >
-             <div className="absolute -top-4 left-1/2 -translate-x-1/2 bg-gray-300 text-brand-black text-sm font-display font-bold px-6 py-1.5 rounded-full border border-gray-400 uppercase tracking-widest shadow-[0_0_15px_rgba(255,255,255,0.2)]">
-                Contender B
-             </div>
-             
-             {!movieRight ? (
-               <div className="relative flex-1 flex flex-col justify-center max-w-sm mx-auto w-full">
-                  <div className="mb-8 text-center">
-                    <div className="w-24 h-24 bg-black/40 rounded-full mx-auto flex items-center justify-center mb-6 border border-white/5 shadow-inner">
-                      <Search className="text-gray-500" size={36} />
-                    </div>
-                    <h3 className="text-white font-display font-medium text-2xl tracking-wide">Select a Movie</h3>
-                  </div>
-                  
-                  <div className="relative group z-40">
-                    <Search className="absolute left-6 top-4 text-gray-400 group-focus-within:text-white transition-colors" size={24} />
-                    <input 
-                      type="text" 
-                      placeholder="Search title..."
-                      className="w-full py-4 pl-16 pr-6 rounded-full bg-black/60 border border-white/10 text-white font-display text-lg focus:border-white focus:ring-1 focus:ring-white transition-all placeholder-gray-600 shadow-inner"
-                      value={searchRight}
-                      onChange={(e) => {
-                        setSearchRight(e.target.value);
-                        search(e.target.value, setSuggestionsRight);
-                      }}
-                    />
-                    
-                    <AnimatePresence>
-                      {suggestionsRight.length > 0 && (
-                        <motion.div 
-                          initial={{ opacity: 0, y: 10 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={{ opacity: 0, y: 10 }}
-                          className="absolute top-16 left-0 w-full bg-[#111] shadow-2xl rounded-2xl z-50 overflow-hidden border border-white/10 max-h-72 overflow-y-auto"
-                        >
-                          {suggestionsRight.map(m => (
-                            <div key={m.sourceId} onClick={() => selectMovie(m, "right")} className="p-4 hover:bg-white/5 cursor-pointer flex gap-4 items-center border-b border-white/5 last:border-none transition-colors">
-                              <img src={m.posterPath ? `https://image.tmdb.org/t/p/w92${m.posterPath}` : "/placeholder.png"} alt="" className="w-12 h-16 object-cover rounded flex-shrink-0 bg-gray-800" />
-                              <div className="overflow-hidden">
-                                <p className="font-display font-medium text-base text-gray-200 truncate">{m.title}</p>
-                                <p className="text-sm font-display text-gray-400 tracking-wider mt-1">{m.year}</p>
-                              </div>
-                            </div>
-                          ))}
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </div>
-               </div>
-             ) : (
-               <MovieCard movie={movieRight} onRemove={() => setMovieRight(null)} color="text-white" glowColor="rgba(255,255,255,0.1)" />
-             )}
-          </motion.div>
-        </div>
-
-        {/* Comparison Table */}
-        <AnimatePresence>
-          {movieLeft && movieRight && (
-            <motion.div 
-              initial={{ opacity: 0, y: 40 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 20 }}
-              className="bg-white/5 backdrop-blur-xl rounded-[2.5rem] shadow-2xl border border-white/10 overflow-hidden"
+        {compareKeys.length >= 2 && (
+          <div className="flex flex-wrap gap-3">
+            <ShareAction
+              entity={{
+                type: 'compare',
+                keys: compareKeys,
+                title: 'ThiraiView Comparison',
+                text: `Compare ${items.filter((i) => !i.unavailable).map((i) => i.title).join(' vs ')} on ThiraiView`,
+              }}
+              variant="ghost"
+              label="Share comparison"
+            />
+            <Link
+              to={`/movie-night?keys=${compareKeys.join(',')}`}
+              className="cta-amber"
             >
-              <div className="grid grid-cols-3 text-center p-8 bg-black/60 font-display text-xl uppercase tracking-widest border-b border-white/10">
-                <div className="text-brand-yellow font-bold truncate px-4">{movieLeft.title}</div>
-                <div className="text-gray-500 font-medium self-center scale-90">Head to Head</div>
-                <div className="text-white font-bold truncate px-4">{movieRight.title}</div>
-              </div>
-              
-              <div className="divide-y divide-white/5 py-4">
-                <CompareRow 
-                   label="Runtime" 
-                   valA={`${movieLeft.runtime} min`} 
-                   valB={`${movieRight.runtime} min`} 
-                   winner={movieLeft.runtime > movieRight.runtime ? 'left' : (movieLeft.runtime < movieRight.runtime ? 'right' : 'draw')} 
-                />
-                <CompareRow 
-                   label="Rating" 
-                   valA={movieLeft.voteAverage?.toFixed(1)} 
-                   valB={movieRight.voteAverage?.toFixed(1)} 
-                   winner={movieLeft.voteAverage > movieRight.voteAverage ? 'left' : (movieLeft.voteAverage < movieRight.voteAverage ? 'right' : 'draw')} 
-                />
-                 <CompareRow 
-                   label="Release Year" 
-                   valA={movieLeft.releaseDate?.split('-')[0]} 
-                   valB={movieRight.releaseDate?.split('-')[0]} 
-                   winner={movieLeft.releaseDate < movieRight.releaseDate ? 'left' : (movieLeft.releaseDate > movieRight.releaseDate ? 'right' : 'draw')}
-                />
-                <CompareRow 
-                   label="Genres" 
-                   valA={movieLeft.genres?.slice(0,2).map(g=>g.name).join(", ")} 
-                   valB={movieRight.genres?.slice(0,2).map(g=>g.name).join(", ")} 
-                   winner={null}
-                   isText
-                />
-                 <CompareRow 
-                   label="Popularity" 
-                   valA={Math.round(movieLeft.popularity)} 
-                   valB={Math.round(movieRight.popularity)} 
-                   winner={movieLeft.popularity > movieRight.popularity ? 'left' : (movieLeft.popularity < movieRight.popularity ? 'right' : 'draw')} 
-                />
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-    </motion.div>
+              <Users size={16} aria-hidden="true" />
+              <span>Put to a vote</span>
+            </Link>
+          </div>
+        )}
+      </header>
+
+      {/* Autocomplete Picker */}
+      <section className="rounded-2xl bg-[#151617] border border-white/10 p-5 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="relative flex-1 max-w-xl">
+            <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-[#b5b6ba]" aria-hidden="true" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Add a movie or series to compare (2–4 titles)…"
+              aria-label="Search title to add to comparison"
+              className="w-full rounded-full bg-[#0c0d0e] border border-white/15 focus:border-[#ffad61] pl-11 pr-4 py-3 text-sm text-[#fbf7ef]"
+            />
+            {suggestions.length > 0 && (
+              <ul
+                role="listbox"
+                aria-label="Title suggestions"
+                className="absolute z-30 mt-2 w-full rounded-2xl bg-[#151617] border border-white/15 shadow-2xl max-h-72 overflow-y-auto divide-y divide-white/10"
+              >
+                {suggestions.map((s) => (
+                  <li key={s.key}>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSuggestion(s)}
+                      className="w-full flex items-center justify-between gap-3 p-3 text-left hover:bg-white/10"
+                    >
+                      <span className="text-sm font-bold text-[#fbf7ef]">{s.title}</span>
+                      <span className="text-xs text-[#b5b6ba]">
+                        {s.mediaType === 'tv' ? 'Series' : 'Film'} {s.year ? `· ${s.year}` : ''}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <span className="text-xs font-bold text-[#b5b6ba]">{compareKeys.length} / 4 selected</span>
+        </div>
+
+        {omittedNotice && (
+          <p className="text-xs text-[#ffad61]">{omittedNotice}</p>
+        )}
+      </section>
+
+      {compareKeys.length < 2 ? (
+        <EmptyState
+          title={compareKeys.length === 0 ? 'Pick at least two titles to compare' : 'Add one more title to compare'}
+          message="Use the search box above or click Compare on any movie or series page."
+        />
+      ) : loading ? (
+        <div className="h-72 rounded-2xl bg-[#151617] animate-pulse" aria-busy="true" />
+      ) : (
+        <div className="overflow-x-auto rounded-2xl bg-[#151617] border border-white/10" role="region" aria-label="Comparison table">
+          <table className="w-full min-w-[680px] text-sm border-collapse text-left">
+            <thead>
+              <tr className="border-b border-white/15">
+                <th scope="col" className="p-4 w-40 text-xs font-bold uppercase tracking-wider text-[#b5b6ba]">
+                  Title
+                </th>
+                {items.map((item) => (
+                  <th key={item.key} scope="col" className="p-4 align-top min-w-[180px]">
+                    {item.unavailable ? (
+                      <div className="space-y-2">
+                        <p className="text-xs font-bold text-red-400">Unavailable ({item.key})</p>
+                        <div className="flex gap-2">
+                          <button type="button" onClick={hydrate} className="btn-ghost text-xs min-h-[32px] px-2.5">
+                            <RefreshCw size={12} aria-hidden="true" />
+                            <span>Retry</span>
+                          </button>
+                          <button type="button" onClick={() => removeCompareKey(item.key)} className="btn-ghost text-xs min-h-[32px] px-2.5">
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-start justify-between gap-2">
+                        <Link to={getDetailPath(item)} className="group flex items-start gap-3">
+                          {getPosterUrl(item.posterPath, 'w185') && (
+                            <img
+                              src={getPosterUrl(item.posterPath, 'w185')}
+                              alt={item.title}
+                              className="w-12 h-[72px] rounded object-cover shrink-0"
+                            />
+                          )}
+                          <div>
+                            <span className="font-bold text-[#fbf7ef] group-hover:text-[#ffad61] block leading-snug">
+                              {item.title}
+                            </span>
+                            <span className="text-xs text-[#b5b6ba] font-normal">
+                              {item.mediaType === 'tv' ? 'TV Series' : 'Film'}
+                            </span>
+                          </div>
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => removeCompareKey(item.key)}
+                          aria-label={`Remove ${item.title} from comparison`}
+                          className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/10 text-[#b5b6ba] shrink-0"
+                        >
+                          <X size={15} aria-hidden="true" />
+                        </button>
+                      </div>
+                    )}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+
+            <tbody className="divide-y divide-white/10">
+              <tr>
+                <th scope="row" className="p-4 text-xs font-bold uppercase text-[#b5b6ba]">Runtime</th>
+                {items.map((item) => {
+                  if (item.unavailable) return <td key={item.key} className="p-4 text-[#b5b6ba]">—</td>;
+                  const isShortest = item.mediaType === 'movie' && highlights.minRuntime !== null && item.runtime === highlights.minRuntime;
+                  const label = item.mediaType === 'tv'
+                    ? formatEpisodeRuntimeRange(item.episodeRuntimeRange) || 'Unknown'
+                    : formatRuntime(item.runtime) || 'Unknown';
+                  return (
+                    <td key={item.key} className="p-4">
+                      <span className="font-semibold text-[#fbf7ef]">{label}</span>
+                      {isShortest && (
+                        <span className="ml-2 px-2 py-0.5 rounded-full bg-[#ffad61]/20 text-[#ffad61] text-[10px] font-bold">
+                          Shortest film
+                        </span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+
+              <tr>
+                <th scope="row" className="p-4 text-xs font-bold uppercase text-[#b5b6ba]">Rating</th>
+                {items.map((item) => {
+                  if (item.unavailable) return <td key={item.key} className="p-4 text-[#b5b6ba]">—</td>;
+                  const isHighest = highlights.maxRating !== null && item.voteAverage === highlights.maxRating;
+                  return (
+                    <td key={item.key} className="p-4">
+                      {item.voteAverage !== null ? (
+                        <>
+                          <span className="font-bold text-[#fbf7ef]">{item.voteAverage.toFixed(1)}/10</span>
+                          <span className="text-xs text-[#b5b6ba] ml-1">({item.voteCount.toLocaleString()})</span>
+                          {isHighest && (
+                            <span className="ml-2 px-2 py-0.5 rounded-full bg-[#ffad61]/20 text-[#ffad61] text-[10px] font-bold">
+                              Higher rated
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-[#b5b6ba]">Unknown</span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+
+              <tr>
+                <th scope="row" className="p-4 text-xs font-bold uppercase text-[#b5b6ba]">Year</th>
+                {items.map((item) => (
+                  <td key={item.key} className="p-4 text-[#fbf7ef]">
+                    {item.unavailable ? '—' : item.year || 'Unknown'}
+                  </td>
+                ))}
+              </tr>
+
+              <tr>
+                <th scope="row" className="p-4 text-xs font-bold uppercase text-[#b5b6ba]">Language</th>
+                {items.map((item) => {
+                  if (item.unavailable) return <td key={item.key} className="p-4 text-[#b5b6ba]">—</td>;
+                  const langMatch = highlights.prefLang && item.originalLanguage === highlights.prefLang;
+                  return (
+                    <td key={item.key} className="p-4">
+                      <span className="text-[#fbf7ef]">{item.languageName || 'Unknown'}</span>
+                      {langMatch && (
+                        <span className="ml-2 px-2 py-0.5 rounded-full bg-[#ffad61]/20 text-[#ffad61] text-[10px] font-bold">
+                          Language match
+                        </span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+
+              <tr>
+                <th scope="row" className="p-4 text-xs font-bold uppercase text-[#b5b6ba]">Genres</th>
+                {items.map((item) => (
+                  <td key={item.key} className="p-4 text-[#b5b6ba] text-xs">
+                    {item.unavailable ? '—' : item.genres?.map((g) => g.name).join(', ') || 'Unknown'}
+                  </td>
+                ))}
+              </tr>
+
+              <tr>
+                <th scope="row" className="p-4 text-xs font-bold uppercase text-[#b5b6ba]">Director / Creator</th>
+                {items.map((item) => {
+                  if (item.unavailable) return <td key={item.key} className="p-4 text-[#b5b6ba]">—</td>;
+                  const names = (item.directors?.length ? item.directors : item.creators || []).map((p) => p.name).join(', ');
+                  return <td key={item.key} className="p-4 text-[#fbf7ef] text-xs">{names || 'Unknown'}</td>;
+                })}
+              </tr>
+
+              <tr>
+                <th scope="row" className="p-4 text-xs font-bold uppercase text-[#b5b6ba]">Availability ({preferences.region})</th>
+                {items.map((item) => {
+                  if (item.unavailable) return <td key={item.key} className="p-4 text-[#b5b6ba]">—</td>;
+                  const offers = item.providerOffers;
+                  const summary = offers?.available
+                    ? [...(offers.flatrate || []), ...(offers.rent || []), ...(offers.buy || [])]
+                        .slice(0, 3)
+                        .map((p) => p.providerName)
+                        .join(', ')
+                    : 'No offers reported';
+                  return <td key={item.key} className="p-4 text-xs text-[#b5b6ba]">{summary}</td>;
+                })}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <CapacityConflictModal
+        isOpen={pendingReplaceKey !== null}
+        currentKeys={compareKeys}
+        newTitle={pendingReplaceKey}
+        onReplace={(oldKey) => {
+          replaceCompareKey(oldKey, pendingReplaceKey);
+          setPendingReplaceKey(null);
+        }}
+        onCancel={() => setPendingReplaceKey(null)}
+      />
+    </RouteShell>
   );
-};
-
-const MovieCard = ({ movie, onRemove, color, glowColor }) => (
-  <motion.div 
-    initial={{ opacity: 0, scale: 0.9 }}
-    animate={{ opacity: 1, scale: 1 }}
-    exit={{ opacity: 0, scale: 0.9 }}
-    className="flex flex-col items-center text-center h-full justify-center"
-  >
-    <div className="relative w-48 lg:w-56 aspect-[2/3] rounded-2xl overflow-hidden shadow-2xl mb-8 group transition-all duration-500 hover:scale-105"
-         style={{ boxShadow: `0 20px 40px -10px ${glowColor}` }}
-    >
-      <img src={movie.posterPath ? `https://image.tmdb.org/t/p/w500${movie.posterPath}` : "/placeholder.png"} alt={movie.title} className="w-full h-full object-cover" />
-      <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity duration-300"></div>
-      <button 
-        onClick={onRemove} 
-        className="absolute top-3 right-3 p-2 bg-black/80 backdrop-blur-md text-white rounded-full hover:bg-red-500 hover:text-white transition-all border border-white/20 transform translate-y-2 opacity-0 group-hover:translate-y-0 group-hover:opacity-100"
-      >
-        <X size={20} />
-      </button>
-    </div>
-    <h3 className="text-3xl font-display font-medium text-white mb-3 leading-tight tracking-wide">{movie.title}</h3>
-    <p className={`text-base font-display font-medium uppercase tracking-widest ${color}`}>
-      {movie.releaseDate?.split('-')[0]}
-    </p>
-  </motion.div>
-);
-
-const CompareRow = ({ label, valA, valB, winner, isText }) => (
-  <div className="grid grid-cols-3 text-center py-6 px-4 hover:bg-white/5 transition-colors group">
-    <div className={`flex items-center justify-center font-display ${isText ? 'text-base md:text-lg' : 'text-xl md:text-2xl'} ${winner === 'left' ? 'text-brand-yellow font-bold translate-x-2 drop-shadow-md' : 'text-gray-400'} transition-transform duration-500`}>
-      {valA}
-    </div>
-    <div className="text-xs md:text-sm text-gray-500 font-display font-medium uppercase tracking-[0.2em] self-center group-hover:text-gray-300 transition-colors">
-      {label}
-    </div>
-    <div className={`flex items-center justify-center font-display ${isText ? 'text-base md:text-lg' : 'text-xl md:text-2xl'} ${winner === 'right' ? 'text-white font-bold -translate-x-2 drop-shadow-md' : 'text-gray-400'} transition-transform duration-500`}>
-      {valB}
-    </div>
-  </div>
-);
-
-export default MovieComparator;
+}
