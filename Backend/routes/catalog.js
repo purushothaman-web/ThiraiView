@@ -2,159 +2,225 @@ const express = require('express');
 const router = express.Router();
 const catalogService = require('../services/catalogService');
 const timeSlotService = require('../services/timeSlotService');
+const moodService = require('../services/moodService');
+const { CatalogError } = require('../utils/errors');
+
+function handleRouteError(res, err) {
+  if (err instanceof CatalogError) {
+    if (err.retryAfter) {
+      res.set('Retry-After', String(err.retryAfter));
+    }
+    return res.status(err.status === 499 ? 499 : err.status).json(err.toJSON());
+  }
+  return res.status(500).json({ error: 'Catalog service error', code: 'INTERNAL_ERROR' });
+}
+
+function attachAbortSignal(req) {
+  const controller = new AbortController();
+  req.on('close', () => {
+    if (!req.complete) controller.abort();
+  });
+  return controller.signal;
+}
 
 // GET /catalog/search
 router.get('/search', async (req, res) => {
   try {
-    const { q, page, region, language, year } = req.query;
-    if (!q) return res.status(400).json({ error: 'Query param "q" is required' });
-
-    const results = await catalogService.searchMovies(q, page || 1, { region, language, year });
+    const { q, page, region, language, year, type } = req.query;
+    const signal = attachAbortSignal(req);
+    const results = await catalogService.searchCatalog(q, page || 1, { region, language, year, type }, { signal });
     res.json(results);
-  } catch (error) {
-    console.error('Search Error:', error);
-    res.status(500).json({ error: error.message });
+  } catch (err) {
+    handleRouteError(res, err);
   }
 });
 
 // GET /catalog/autocomplete
 router.get('/autocomplete', async (req, res) => {
   try {
-    const { q } = req.query;
-    if (!q) return res.json([]); // Return empty if no query
-
-    const suggestions = await catalogService.getAutocomplete(q);
+    const { q, type } = req.query;
+    const signal = attachAbortSignal(req);
+    const suggestions = await catalogService.getAutocomplete(q, { type, signal });
     res.json(suggestions);
-  } catch (error) {
-    console.error('Autocomplete Error:', error);
-    res.status(500).json({ error: error.message });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+// GET /catalog/browse
+router.get('/browse', async (req, res) => {
+  try {
+    const signal = attachAbortSignal(req);
+    const results = await catalogService.browseCatalog(req.query, { signal });
+    res.json(results);
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+// GET /catalog/calendar
+router.get('/calendar', async (req, res) => {
+  try {
+    const { month, region, page } = req.query;
+    const signal = attachAbortSignal(req);
+    const results = await catalogService.getCalendar({ month, region, page, signal });
+    res.json(results);
+  } catch (err) {
+    handleRouteError(res, err);
   }
 });
 
 // GET /catalog/movies/:sourceId
 router.get('/movies/:sourceId', async (req, res) => {
   try {
-    const { sourceId } = req.params;
-    const movie = await catalogService.getMovieDetail(sourceId);
+    const signal = attachAbortSignal(req);
+    const movie = await catalogService.getMovieDetail(req.params.sourceId, { region: req.query.region, signal });
     res.json(movie);
-  } catch (error) {
-    console.error('Movie Detail Error:', error);
-    if (error.response && error.response.status === 404) {
-      return res.status(404).json({ error: 'Movie not found' });
-    }
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// GET /catalog/time-slot
-router.get('/time-slot', async (req, res) => {
-  try {
-    const { minutesAvailable, region, language } = req.query;
-    if (!minutesAvailable) {
-      return res.status(400).json({ error: 'minutesAvailable is required' });
-    }
-
-    const results = await timeSlotService.findMoviesByTimeSlot(minutesAvailable, { region, language });
-    res.json(results);
-  } catch (error) {
-    console.error('TimeSlot Error:', error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// GET /catalog/moods
-router.get('/moods', async (req, res) => {
-  try {
-    const { mood, energy, pace } = req.query;
-    if (!mood) return res.status(400).json({ error: 'Mood param is required' });
-    
-    const results = await catalogService.getMoviesByMood(mood, energy, pace);
-    res.json(results);
-  } catch (error) {
-    console.error('Mood Error:', error);
-    res.status(500).json({ error: error.message });
+  } catch (err) {
+    handleRouteError(res, err);
   }
 });
 
 // GET /catalog/dna/:sourceId
 router.get('/dna/:sourceId', async (req, res) => {
   try {
-    const { sourceId } = req.params;
-    const results = await catalogService.getMovieDNA(sourceId);
+    const signal = attachAbortSignal(req);
+    const results = await catalogService.getMovieDNA(req.params.sourceId, { signal });
     res.json(results);
-  } catch (error) {
-    console.error('DNA Error:', error);
-    res.status(500).json({ error: error.message });
+  } catch (err) {
+    handleRouteError(res, err);
   }
 });
 
-// GET /catalog/multi?ids=tmdb:123,tmdb:456
+// GET /catalog/series/:sourceId
+router.get('/series/:sourceId', async (req, res) => {
+  try {
+    const signal = attachAbortSignal(req);
+    const series = await catalogService.getSeriesDetail(req.params.sourceId, { region: req.query.region, signal });
+    res.json(series);
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+// GET /catalog/series/:sourceId/seasons/:number
+router.get('/series/:sourceId/seasons/:number', async (req, res) => {
+  try {
+    const signal = attachAbortSignal(req);
+    const season = await catalogService.getSeasonDetail(req.params.sourceId, req.params.number, { signal });
+    res.json(season);
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+// GET /catalog/time-slot
+router.get('/time-slot', async (req, res) => {
+  try {
+    const { minutesAvailable, region, language, buffer, grace, mode, pinnedKey } = req.query;
+    const results = await timeSlotService.findMoviesByTimeSlot(minutesAvailable, {
+      region,
+      language,
+      buffer,
+      grace,
+      mode,
+      pinnedKey,
+    });
+    res.json(results);
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+// GET /catalog/moods
+router.get('/moods', async (req, res) => {
+  try {
+    const { mood, energy, pace, language, genres, type } = req.query;
+    const selectedGenres = genres ? String(genres).split(',').map(Number).filter(Boolean) : [];
+    const results = await moodService.getMoviesByMood(mood, energy, pace, {
+      language,
+      selectedGenres,
+      mediaType: type === 'tv' ? 'tv' : 'movie',
+    });
+    res.json(results);
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+// GET /catalog/multi?ids=tmdb:123,tmdb:456 OR ?keys=movie:123,tv:456
 router.get('/multi', async (req, res) => {
   try {
-    const { ids } = req.query;
+    const { ids, keys, region } = req.query;
+    const signal = attachAbortSignal(req);
+    if (keys) {
+      const keyList = String(keys).split(',').map(s => s.trim()).filter(Boolean);
+      const results = await catalogService.getMoviesByIds(keyList, { region, isTypedKeys: true, signal });
+      return res.json(results);
+    }
     if (!ids) return res.json([]);
-    
-    const idList = ids.split(',');
-    const results = await catalogService.getMoviesByIds(idList);
+    const idList = String(ids).split(',').map(s => s.trim()).filter(Boolean);
+    const results = await catalogService.getMoviesByIds(idList, { region, isTypedKeys: false, signal });
     res.json(results);
-  } catch (error) {
-    console.error('Multi fetch error:', error);
-    res.status(500).json({ error: error.message });
+  } catch (err) {
+    handleRouteError(res, err);
   }
 });
 
 // GET /catalog/collection/:type
 router.get('/collection/:type', async (req, res) => {
   try {
-    const { type } = req.params;
-    const results = await catalogService.getCollection(type);
+    const signal = attachAbortSignal(req);
+    const results = await catalogService.getCollection(req.params.type, req.query, { signal });
     res.json(results);
-  } catch (error) {
-    console.error('Collection fetch error:', error);
-    res.status(500).json({ error: error.message });
+  } catch (err) {
+    handleRouteError(res, err);
   }
 });
 
-// GET /catalog/people/search?q=tom
+// Static route /people/search MUST be registered before /people/:id
 router.get('/people/search', async (req, res) => {
   try {
-    const { q } = req.query;
-    if (!q) return res.json([]);
-    const results = await catalogService.searchPeople(q);
+    const signal = attachAbortSignal(req);
+    const results = await catalogService.searchPeople(req.query.q, { signal });
     res.json(results);
-  } catch (error) {
-    console.error('Person Search Error:', error);
-    res.status(500).json({ error: error.message });
+  } catch (err) {
+    handleRouteError(res, err);
   }
 });
 
-// GET /catalog/discover/cast?ids=123,456
+// GET /catalog/people/:id
+router.get('/people/:id', async (req, res) => {
+  try {
+    const signal = attachAbortSignal(req);
+    const person = await catalogService.getPersonDetail(req.params.id, { signal });
+    res.json(person);
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+// GET /catalog/discover/cast?ids=123,456&match=all|any&type=movie|tv
 router.get('/discover/cast', async (req, res) => {
   try {
-    const { ids } = req.query;
-    if (!ids) return res.status(400).json({ error: 'ids param is required' });
-    
-    // ids can be comma separated. Service handles splitting/joining.
-    const results = await catalogService.getMoviesByCast(ids);
+    const { ids, match, type } = req.query;
+    const signal = attachAbortSignal(req);
+    const results = await catalogService.getMoviesByCast(ids, { match, type, signal });
     res.json(results);
-  } catch (error) {
-    console.error('Cast Discover Error:', error);
-    res.status(500).json({ error: error.message });
+  } catch (err) {
+    handleRouteError(res, err);
   }
 });
 
-// GET /catalog/genres?ids=28,878
+// GET /catalog/genres?ids=28,878&match=all|any&type=movie|tv
 router.get('/genres', async (req, res) => {
   try {
-    const { ids } = req.query;
-    if (!ids) return res.status(400).json({ error: 'ids param is required' });
-    
-    // ids can be comma separated. Service handles splitting/joining.
-    const results = await catalogService.getMoviesByGenres(ids);
+    const { ids, match, type, page } = req.query;
+    const signal = attachAbortSignal(req);
+    const results = await catalogService.getMoviesByGenres(ids, { match, type, page, signal });
     res.json(results);
-  } catch (error) {
-    console.error('Genre Blender Error:', error);
-    res.status(500).json({ error: error.message });
+  } catch (err) {
+    handleRouteError(res, err);
   }
 });
 
