@@ -1,64 +1,40 @@
 import { useEffect, useRef } from 'react';
+import axios from 'axios';
 import apiClient from '../api/axiosInstance';
 import { useToastNotifications } from '../hooks/useToast';
 
-const MAX_RETRIES = 3;
-const RETRY_DELAY = 1000; // Initial delay in ms
-
 const AxiosInterceptor = () => {
-    const { showError, showWarning } = useToastNotifications();
-    
-    // Use refs to track interceptor IDs for cleanup
-    const interceptorId = useRef(null);
+  const { showError } = useToastNotifications();
+  const interceptorId = useRef(null);
 
-    useEffect(() => {
-        // Response Interceptor
-        interceptorId.current = apiClient.interceptors.response.use(
-            (response) => response, // Return successful responses as is
-            async (error) => {
-                const originalRequest = error.config;
+  useEffect(() => {
+    interceptorId.current = apiClient.interceptors.response.use(
+      (response) => response,
+      (error) => {
+        if (axios.isCancel(error) || error?.code === 'ERR_CANCELED') {
+          return Promise.reject(error);
+        }
+        if (error?.config?.suppressToast) {
+          return Promise.reject(error);
+        }
+        if (!error?.response) {
+          showError('Network connection unavailable. Please retry.');
+        } else if (error.response.status === 429) {
+          const retryAfter = error.response.data?.retryAfter;
+          showError(retryAfter ? `Too many requests. Try again in ${retryAfter}s.` : 'Rate limit reached. Please wait a moment.');
+        }
+        return Promise.reject(error);
+      }
+    );
 
-                // Handle Network Errors or Timeouts
-                if (error.code === 'ECONNABORTED' || error.message === 'Network Error' || !error.response) {
-                    
-                    // Initialize retry count
-                    originalRequest._retryCount = originalRequest._retryCount || 0;
+    return () => {
+      if (interceptorId.current !== null) {
+        apiClient.interceptors.response.eject(interceptorId.current);
+      }
+    };
+  }, [showError]);
 
-                    if (originalRequest._retryCount < MAX_RETRIES) {
-                        originalRequest._retryCount += 1;
-                        
-                        // Calculate exponential backoff delay
-                        const delay = RETRY_DELAY * Math.pow(2, originalRequest._retryCount - 1);
-                        
-                        // Notify user (only on first retry to avoid spamming)
-                        if (originalRequest._retryCount === 1) {
-                            showWarning(`Network unstable. Retrying... (${originalRequest._retryCount}/${MAX_RETRIES})`);
-                        }
-
-                        // Wait and retry
-                        await new Promise(resolve => setTimeout(resolve, delay));
-                        return apiClient(originalRequest);
-                    } else {
-                        showError("Network connection failed. Please check your internet.");
-                    }
-                } 
-                // Handle 500 Server Errors (Optional: Retry once?)
-                else if (error.response && error.response.status >= 500) {
-                     showError(`Server Error: ${error.response.status}. Please try again later.`);
-                }
-
-                return Promise.reject(error);
-            }
-        );
-
-        return () => {
-            if (interceptorId.current !== null) {
-                apiClient.interceptors.response.eject(interceptorId.current);
-            }
-        };
-    }, [showError, showWarning]);
-
-    return null; // This component doesn't render anything visible
+  return null;
 };
 
 export default AxiosInterceptor;

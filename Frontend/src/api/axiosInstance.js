@@ -1,69 +1,100 @@
-import axios from "axios";
+import axios from 'axios';
 
-const API_BASE_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:5000";
+const API_BASE_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
 
-// Simple In-Memory Cache
+const MAX_CACHE_ENTRIES = 100;
+const CACHE_TTL = 5 * 60 * 1000; // 5 minutes absolute
 const cache = new Map();
-const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+
+function buildCacheKey(config) {
+  const params = config.params ? JSON.stringify(config.params) : '';
+  return `${config.url || ''}:${params}`;
+}
+
+function setBoundedCache(key, data) {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(key, { data, timestamp: Date.now() });
+}
+
+export function clearApiCache() {
+  cache.clear();
+}
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 30000, // 30 seconds for slow networks
+  timeout: 15000,
   headers: {
-    "Content-Type": "application/json",
+    'Content-Type': 'application/json',
   },
 });
 
-// Request Interceptor: Check Cache
-apiClient.interceptors.request.use((config) => {
-  if (config.method === 'get') {
-    const key = config.url + JSON.stringify(config.params);
-    const cached = cache.get(key);
-    
-    if (cached && (Date.now() - cached.timestamp < CACHE_TTL)) {
-      console.log('⚡ Served from Cache:', config.url);
-      // Use adapter to return cached response immediately without hitting network
-      config.adapter = () => {
-        return Promise.resolve({
-          data: cached.data,
-          status: 200,
-          statusText: 'OK',
-          headers: {},
-          config,
-          request: {}
-        });
-      };
+apiClient.interceptors.request.use(
+  (config) => {
+    if (config.method === 'get' && !config.skipCache) {
+      const key = buildCacheKey(config);
+      const cached = cache.get(key);
+      if (cached) {
+        if (Date.now() - cached.timestamp < CACHE_TTL) {
+          config.adapter = () =>
+            Promise.resolve({
+              data: cached.data,
+              status: 200,
+              statusText: 'OK',
+              headers: {},
+              config,
+              request: {},
+            });
+        } else {
+          cache.delete(key);
+        }
+      }
     }
-  }
-  return config;
-}, (error) => Promise.reject(error));
+    return config;
+  },
+  (error) => Promise.reject(error)
+);
 
-// Response Interceptor: Save to Cache & Retry Logic
-apiClient.interceptors.response.use((response) => {
-    // Cache successful GET requests
-    if (response.config.method === 'get') {
-        const key = response.config.url + JSON.stringify(response.config.params);
-        cache.set(key, {
-            data: response.data,
-            timestamp: Date.now()
-        });
+apiClient.interceptors.response.use(
+  (response) => {
+    if (response.config?.method === 'get' && !response.config?.skipCache && response.status === 200) {
+      const key = buildCacheKey(response.config);
+      if (!cache.has(key)) {
+        setBoundedCache(key, response.data);
+      }
     }
     return response;
-}, async (error) => {
-  const config = error.config;
-  if (!config || !config.retry) {
-    config.retry = 0;
-  }
+  },
+  async (error) => {
+    if (axios.isCancel(error) || error?.code === 'ERR_CANCELED') {
+      return Promise.reject(error);
+    }
 
-  // Retry up to 3 times for network errors
-  if (config.retry < 3 && (error.code === 'ERR_NETWORK' || error.response?.status >= 500)) {
-    config.retry += 1;
-    const delay = config.retry * 1000; // 1s, 2s, 3s backoff
-    await new Promise(resolve => setTimeout(resolve, delay));
-    return apiClient(config);
-  }
+    const config = error?.config;
+    if (!config) {
+      return Promise.reject(error);
+    }
 
-  return Promise.reject(error);
-});
+    const status = error?.response?.status;
+    const isTransient = !error.response || status >= 500 || error.code === 'ECONNABORTED';
+
+    // Single retry owner: at most 1 retry for transient failures; never retry 4xx
+    config._retryCount = config._retryCount || 0;
+    if (isTransient && config._retryCount < 1) {
+      config._retryCount += 1;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      if (config.signal?.aborted) {
+        return Promise.reject(error);
+      }
+      return apiClient(config);
+    }
+
+    return Promise.reject(error);
+  }
+);
 
 export default apiClient;
