@@ -1,242 +1,205 @@
-import React, { useState } from "react";
-import apiClient from "../api/axiosInstance";
-import { Link } from "react-router-dom";
-import { Play, Loader, Filter, Info } from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
-import { MovieCardSkeleton } from "../components/Skeleton";
+import React, { useState, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { RotateCcw } from 'lucide-react';
+import { fetchByGenres, fetchCollection } from '../api/catalogApi';
+import { MOVIE_GENRE_LIST, TV_GENRE_LIST } from '../utils/media';
+import { RouteShell, CardGridSkeleton, SectionError, EmptyState } from '../components/StateViews';
+import MediaCard from '../components/MediaCard';
 
-const containerVariants = {
-  hidden: { opacity: 0 },
-  show: {
-    opacity: 1,
-    transition: { staggerChildren: 0.1 }
-  }
-};
+export default function GenreBlender() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialType = searchParams.get('type') === 'tv' ? 'tv' : 'movie';
+  const initialGenres = (searchParams.get('genres') || '')
+    .split(',')
+    .map(Number)
+    .filter(Boolean)
+    .slice(0, 4);
 
-const itemVariants = {
-  hidden: { opacity: 0, scale: 0.9, y: 20 },
-  show: { opacity: 1, scale: 1, y: 0, transition: { type: "spring", stiffness: 100, damping: 15 } }
-};
+  const [mediaType, setMediaType] = useState(initialType);
+  const [selectedIds, setSelectedIds] = useState(initialGenres);
+  const [matchMode, setMatchMode] = useState('all'); // 'all' | 'any'
 
-const pageVariants = {
-  initial: { opacity: 0, y: 20 },
-  in: { opacity: 1, y: 0, transition: { duration: 0.4, ease: "easeOut" } },
-  out: { opacity: 0, y: -20, transition: { duration: 0.3, ease: "easeIn" } }
-};
+  const [results, setResults] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const reqRef = useRef(0);
 
-const GenreBlender = () => {
-  const [selectedGenres, setSelectedGenres] = useState([]);
-  const [movies, setMovies] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [hasSearched, setHasSearched] = useState(false);
+  const dictionary = mediaType === 'tv' ? TV_GENRE_LIST : MOVIE_GENRE_LIST;
 
-  // TMDB Genre IDs
-  const genres = [
-    { id: 28, name: "Action" },
-    { id: 12, name: "Adventure" },
-    { id: 16, name: "Animation" },
-    { id: 35, name: "Comedy" },
-    { id: 80, name: "Crime" },
-    { id: 99, name: "Documentary" },
-    { id: 18, name: "Drama" },
-    { id: 10751, name: "Family" },
-    { id: 14, name: "Fantasy" },
-    { id: 36, name: "History" },
-    { id: 27, name: "Horror" },
-    { id: 10402, name: "Music" },
-    { id: 9648, name: "Mystery" },
-    { id: 10749, name: "Romance" },
-    { id: 878, name: "Sci-Fi" },
-    { id: 10770, name: "TV Movie" },
-    { id: 53, name: "Thriller" },
-    { id: 10752, name: "War" },
-    { id: 37, name: "Western" },
-  ];
+  useEffect(() => {
+    document.title = 'Genre Blender — ThiraiView';
+  }, []);
 
-  const toggleGenre = (genre) => {
-    if (selectedGenres.find((g) => g.id === genre.id)) {
-      setSelectedGenres(selectedGenres.filter((g) => g.id !== genre.id));
-    } else {
-      setSelectedGenres([...selectedGenres, genre]);
-    }
+  const switchMediaType = (nextType) => {
+    setMediaType(nextType);
+    setSelectedIds([]);
+    setSearchParams({ type: nextType }, { replace: true });
   };
 
-  const fetchMovies = async () => {
-    if (selectedGenres.length === 0) return;
-    
+  const toggleGenre = (id) => {
+    setSelectedIds((prev) => {
+      let next;
+      if (prev.includes(id)) {
+        next = prev.filter((g) => g !== id);
+      } else if (prev.length >= 4) {
+        return prev;
+      } else {
+        next = [...prev, id];
+      }
+      const params = new URLSearchParams();
+      params.set('type', mediaType);
+      if (next.length > 0) params.set('genres', next.join(','));
+      setSearchParams(params, { replace: true });
+      return next;
+    });
+  };
+
+  const loadResults = () => {
+    const reqId = ++reqRef.current;
+    const controller = new AbortController();
     setLoading(true);
-    setHasSearched(true);
-    setMovies([]);
+    setError(null);
 
-    try {
-      const ids = selectedGenres.map(g => g.id).join(',');
-      const res = await apiClient.get(`/catalog/genres`, { params: { ids } });
-      setMovies(res.data);
-    } catch (err) {
-      console.error("Failed to blend genres", err);
-    } finally {
-      setLoading(false);
-    }
+    const promise =
+      selectedIds.length === 0
+        ? fetchCollection('popular', { mediaType }, { signal: controller.signal })
+        : fetchByGenres(
+            { ids: selectedIds.join(','), match: matchMode, type: mediaType },
+            { signal: controller.signal }
+          );
+
+    promise
+      .then((res) => {
+        if (reqRef.current !== reqId) return;
+        setResults(res || []);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (reqRef.current !== reqId || err?.code === 'ERR_CANCELED') return;
+        setError('Could not blend genres right now.');
+        setLoading(false);
+      });
+
+    return () => controller.abort();
   };
+
+  useEffect(() => {
+    return loadResults();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mediaType, selectedIds, matchMode]);
 
   return (
-    <motion.div 
-      variants={pageVariants}
-      initial="initial"
-      animate="in"
-      exit="out"
-      className="bg-[#050505] min-h-screen pt-28 pb-20 px-4 md:px-12 relative z-10"
-    >
-      <div className="max-w-7xl mx-auto">
-        <div className="text-center py-10 mb-8">
-          <motion.h1 
-            initial={{ opacity: 0, y: -20 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="text-5xl md:text-7xl font-display font-medium mb-6 text-white uppercase tracking-wider drop-shadow-md"
-          >
-            Genre <span className="text-brand-yellow font-bold">Blender</span>
-          </motion.h1>
-          <motion.p 
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.1 }}
-            className="text-gray-400 text-lg md:text-xl font-light"
-          >
-            Mix genres to discover the perfect cinematic crossover.
-          </motion.p>
-        </div>
+    <RouteShell className="max-w-[1480px] mx-auto px-4 sm:px-6 min-[1121px]:px-[6vw] py-10 pb-24 space-y-8">
+      <header className="space-y-2">
+        <p className="eyebrow">Up to 4 Genres</p>
+        <h1 className="font-display text-5xl sm:text-7xl text-[#fbf7ef]">GENRE BLENDER</h1>
+        <p className="text-sm text-[#b5b6ba] max-w-2xl">
+          Combine up to four genres using intersection (All) or union (Any) across movies or TV series.
+        </p>
+      </header>
 
-        {/* Blender Controls */}
-        <motion.div 
-          initial={{ opacity: 0, scale: 0.95 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ delay: 0.2 }}
-          className="bg-white/5 backdrop-blur-xl rounded-3xl p-8 md:p-12 shadow-2xl border border-white/10 max-w-4xl mx-auto mb-20 relative overflow-hidden"
-        >
-          {/* Subtle bg glow */}
-          <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full h-1/2 bg-brand-yellow/5 blur-[100px] pointer-events-none"></div>
-
-          <div className="flex flex-wrap justify-center gap-4 mb-12 relative z-10">
-            {genres.map((genre) => {
-              const isSelected = selectedGenres.find((g) => g.id === genre.id);
-              return (
-                <button
-                  key={genre.id}
-                  onClick={() => toggleGenre(genre)}
-                  className={`px-6 py-3 rounded-full font-display tracking-widest text-sm transition-all duration-300 border uppercase ${
-                    isSelected
-                      ? "bg-brand-yellow/10 text-brand-yellow border-brand-yellow shadow-[0_0_20px_rgba(255,215,0,0.2)] scale-105 font-bold"
-                      : "bg-black/40 text-gray-400 border-white/10 hover:border-white/30 hover:text-white"
-                  }`}
-                >
-                  {genre.name}
-                </button>
-              );
-            })}
+      <section className="rounded-2xl bg-[#151617] border border-white/10 p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex gap-2" role="group" aria-label="Media type">
+            {['movie', 'tv'].map((t) => (
+              <button
+                key={t}
+                type="button"
+                aria-pressed={mediaType === t}
+                onClick={() => switchMediaType(t)}
+                className={`px-4 py-2 rounded-full text-xs font-bold min-h-[38px] ${
+                  mediaType === t ? 'bg-[#ffad61] text-[#101414]' : 'bg-[#0c0d0e] text-[#fbf7ef] border border-white/15'
+                }`}
+              >
+                {t === 'movie' ? 'Movies' : 'TV Series'}
+              </button>
+            ))}
           </div>
 
-          {/* Selected Summary */}
-          {selectedGenres.length > 0 && (
-             <motion.div 
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="flex flex-col items-center mb-10 relative z-10 bg-black/40 p-6 rounded-2xl border border-white/5"
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-bold text-[#b5b6ba] mr-1">
+              Selected ({selectedIds.length}/4):
+            </span>
+            {['all', 'any'].map((m) => (
+              <button
+                key={m}
+                type="button"
+                aria-pressed={matchMode === m}
+                onClick={() => setMatchMode(m)}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-bold min-h-[36px] ${
+                  matchMode === m ? 'bg-[#ffad61] text-[#101414]' : 'bg-[#0c0d0e] text-[#fbf7ef] border border-white/15'
+                }`}
               >
-                <div className="flex items-center gap-3 text-gray-400 text-sm mb-4 font-display uppercase tracking-widest">
-                   <Filter size={16} className="text-brand-yellow" />
-                   <span>Vibe Blend Formula</span>
-                </div>
-                <div className="flex flex-wrap justify-center gap-4 text-2xl md:text-3xl font-display font-medium text-white items-center tracking-wide">
-                   {selectedGenres.map((g, i) => (
-                      <React.Fragment key={g.id}>
-                        {i > 0 && <span className="text-brand-yellow/50">+</span>}
-                        <span>{g.name}</span>
-                      </React.Fragment>
-                   ))}
-                </div>
-             </motion.div>
-          )}
-
-          <button
-            onClick={fetchMovies}
-            disabled={loading || selectedGenres.length === 0}
-            className={`w-full py-5 rounded-full font-display font-bold text-xl transition-all flex items-center justify-center gap-3 tracking-widest relative z-10 disabled:opacity-50 disabled:hover:scale-100 uppercase ${
-               selectedGenres.length === 0
-               ? "bg-white/5 text-gray-500 cursor-not-allowed border border-white/10"
-               : "bg-brand-yellow text-brand-black hover:bg-brand-yellow/90 shadow-[0_0_40px_rgba(255,215,0,0.2)] hover:shadow-[0_0_60px_rgba(255,215,0,0.4)]"
-            }`}
-          >
-            {loading ? <Loader className="animate-spin" /> : "BLEND IT"}
-          </button>
-        </motion.div>
-
-        {/* Results */}
-        <AnimatePresence mode="wait">
-          {(hasSearched || loading) && (
-            <motion.div 
-              initial={{ opacity: 0, y: 40 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -40 }}
-              className="mt-12"
-            >
-              <h2 className="text-2xl font-display font-medium text-white mb-8 pl-2 border-l-4 border-brand-yellow uppercase tracking-widest">
-                Targeted Mix
-              </h2>
-
-              <motion.div 
-                variants={containerVariants}
-                initial="hidden"
-                animate="show"
-                className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-6 md:gap-8"
+                {m === 'all' ? 'All (Intersection)' : 'Any (Union)'}
+              </button>
+            ))}
+            {selectedIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedIds([]);
+                  setSearchParams({ type: mediaType }, { replace: true });
+                }}
+                className="btn-ghost text-xs min-h-[36px] px-3"
               >
-                {loading && Array(10).fill(0).map((_, i) => (
-                  <motion.div variants={itemVariants} key={`skeleton-${i}`}>
-                    <MovieCardSkeleton />
-                  </motion.div>
-                ))}
-                
-                {!loading && movies.map((movie) => (
-                  <motion.div variants={itemVariants} key={movie.sourceId}>
-                    <Link
-                      to={`/movies/${movie.sourceId}`}
-                      className="group block relative"
-                    >
-                      {/* Glow Backdrop */}
-                      <div className="absolute inset-0 bg-brand-yellow/0 group-hover:bg-brand-yellow/20 translate-y-2 rounded-xl blur-xl transition-all duration-500 -z-10"></div>
-                      
-                      <div className="rounded-xl overflow-hidden bg-[#111] aspect-[2/3] mb-3 border border-white/5 shadow-2xl relative z-10 transition-transform duration-500 group-hover:-translate-y-2 group-hover:scale-[1.02]">
-                        <img
-                          src={movie.posterPath ? `https://image.tmdb.org/t/p/w500${movie.posterPath}` : "/placeholder-poster.png"}
-                          alt={movie.title}
-                          className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-[#050505]/90 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-end justify-center pb-6">
-                           <Play className="text-white fill-white drop-shadow-[0_0_15px_rgba(255,255,255,0.5)] transform scale-0 group-hover:scale-100 transition-transform duration-300 delay-100" size={40} />
-                        </div>
-                      </div>
-                      
-                      <div className="px-1 relative z-10">
-                         <h3 className="font-display font-medium text-white line-clamp-1 group-hover:text-brand-yellow transition-colors text-lg tracking-wide">{movie.title}</h3>
-                         <p className="text-sm text-gray-500 font-display mt-1">{movie.releaseDate?.split("-")[0]}</p>
-                      </div>
-                    </Link>
-                  </motion.div>
-                ))}
+                <RotateCcw size={13} aria-hidden="true" />
+                <span>Reset</span>
+              </button>
+            )}
+          </div>
+        </div>
 
-                {!loading && movies.length === 0 && (
-                   <motion.div variants={itemVariants} className="col-span-full text-center py-20 bg-white/5 rounded-2xl border border-white/5">
-                      <Info className="mx-auto h-20 w-20 text-gray-600 mb-6" />
-                      <p className="text-gray-400 text-2xl font-display font-medium tracking-wide">No cinematic matches found for this specific blend.</p>
-                      <p className="text-gray-500 mt-4 text-lg">Try removing a genre to broaden the scope.</p>
-                   </motion.div>
-                )}
-              </motion.div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-    </motion.div>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Select genres">
+          {dictionary.map((g) => {
+            const active = selectedIds.includes(g.id);
+            const disabled = !active && selectedIds.length >= 4;
+            return (
+              <button
+                key={g.id}
+                type="button"
+                aria-pressed={active}
+                disabled={disabled}
+                onClick={() => toggleGenre(g.id)}
+                className={`px-4 py-2 rounded-full text-xs font-bold transition-colors min-h-[38px] ${
+                  active
+                    ? 'bg-[#ffad61] text-[#101414]'
+                    : 'bg-[#0c0d0e] text-[#fbf7ef] border border-white/15 hover:border-[#ffad61]'
+                } disabled:opacity-40`}
+              >
+                {g.name}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {loading ? (
+        <CardGridSkeleton count={8} aspect="portrait" />
+      ) : error ? (
+        <SectionError title="Genre blender failed" message={error} onRetry={loadResults} />
+      ) : results.length === 0 ? (
+        <EmptyState
+          title="No titles match all selected genres"
+          message={
+            matchMode === 'all' && selectedIds.length > 1
+              ? 'This combination has no intersection. Try switching to Any (Union) or removing a genre.'
+              : 'No titles matched this genre selection.'
+          }
+          actionLabel={matchMode === 'all' ? 'Switch to Any' : 'Reset'}
+          onAction={() => (matchMode === 'all' ? setMatchMode('any') : setSelectedIds([]))}
+        />
+      ) : (
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+          {results.map((item) => (
+            <MediaCard
+              key={item.key}
+              item={item}
+              aspect="portrait"
+              subtitle={item.matchedGenres?.length ? `Matches: ${item.matchedGenres.join(', ')}` : null}
+            />
+          ))}
+        </div>
+      )}
+    </RouteShell>
   );
-};
-
-export default GenreBlender;
+}

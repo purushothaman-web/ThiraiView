@@ -1,287 +1,267 @@
-import React, { useState, useEffect } from "react";
-import apiClient from "../api/axiosInstance";
-import { Link, useSearchParams } from "react-router-dom";
-import { Search, X, Users, Play, Loader, Plus } from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
-import { MovieCardSkeleton } from "../components/Skeleton";
+import React, { useState, useEffect, useRef } from 'react';
+import { useSearchParams, Link } from 'react-router-dom';
+import { Search, X, UserRound } from 'lucide-react';
+import { searchPeople, fetchByCast, fetchPersonDetail } from '../api/catalogApi';
+import { getProfileUrl } from '../utils/media';
+import { RouteShell, CardGridSkeleton, SectionError, EmptyState } from '../components/StateViews';
+import MediaCard from '../components/MediaCard';
 
-const containerVariants = {
-  hidden: { opacity: 0 },
-  show: {
-    opacity: 1,
-    transition: { staggerChildren: 0.1 }
-  }
-};
-
-const itemVariants = {
-  hidden: { opacity: 0, scale: 0.9, y: 20 },
-  show: { opacity: 1, scale: 1, y: 0, transition: { type: "spring", stiffness: 100, damping: 15 } }
-};
-
-const pageVariants = {
-  initial: { opacity: 0, y: 20 },
-  in: { opacity: 1, y: 0, transition: { duration: 0.4, ease: "easeOut" } },
-  out: { opacity: 0, y: -20, transition: { duration: 0.3, ease: "easeIn" } }
-};
-
-const CastMixer = () => {
+export default function CastMixer() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const [query, setQuery] = useState("");
+  const initialIds = (searchParams.get('ids') || '')
+    .split(',')
+    .map(Number)
+    .filter((n) => Number.isInteger(n) && n > 0)
+    .slice(0, 4);
+
+  const [selectedPeople, setSelectedPeople] = useState([]);
+  const [matchMode, setMatchMode] = useState('all'); // 'all' | 'any'
+  const [mediaType, setMediaType] = useState('movie'); // 'movie' | 'tv'
+
+  const [query, setQuery] = useState('');
+  const [suggestions, setSuggestions] = useState([]);
   const [results, setResults] = useState([]);
-  const [selectedCast, setSelectedCast] = useState([]);
-  const [movies, setMovies] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+
+  const reqRef = useRef(0);
 
   useEffect(() => {
-    const ids = searchParams.get("ids");
-    if (ids) {
-      fetchMovies(ids);
-    }
-  }, [searchParams]);
+    document.title = 'Cast Mixer — ThiraiView';
+  }, []);
 
+  // Hydrate initial ?ids= from PersonDetail
   useEffect(() => {
-    if (selectedCast.length > 0) {
-      const ids = selectedCast.map(c => c.id).join(",");
-      fetchMovies(ids);
-      setSearchParams({ ids });
-    } else {
-      setMovies([]);
-      setSearchParams({});
-    }
-  }, [selectedCast, setSearchParams]);
+    if (initialIds.length === 0) return;
+    Promise.allSettled(initialIds.map((id) => fetchPersonDetail(id))).then((settled) => {
+      const hydrated = settled
+        .filter((s) => s.status === 'fulfilled' && s.value)
+        .map((s) => s.value);
+      if (hydrated.length > 0) setSelectedPeople(hydrated);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const searchActors = async (e) => {
-    const q = e.target.value;
-    setQuery(q);
-    if (q.length > 2) {
-      try {
-        const res = await apiClient.get(`/catalog/people/search`, { params: { q } });
-        setResults(res.data);
-      } catch (err) {
-        console.error(err);
-      }
-    } else {
+  // Autocomplete people
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setSuggestions([]);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      searchPeople(trimmed, { signal: controller.signal })
+        .then((res) => setSuggestions(res || []))
+        .catch(() => {});
+    }, 220);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query]);
+
+  // Fetch credits when selection changes
+  useEffect(() => {
+    if (selectedPeople.length === 0) {
       setResults([]);
-    }
-  };
-
-  const addActor = (actor) => {
-    if (!selectedCast.find(c => c.id === actor.id)) {
-      setSelectedCast([...selectedCast, actor]);
-    }
-    setQuery("");
-    setResults([]);
-  };
-
-  const removeActor = (id) => {
-    setSelectedCast(selectedCast.filter(c => c.id !== id));
-  };
-
-  const fetchMovies = async (ids) => {
-    setLoading(true);
-    try {
-      const res = await apiClient.get(`/catalog/discover/cast`, { params: { ids } });
-      setMovies(res.data);
-    } catch (err) {
-      console.error(err);
-    } finally {
       setLoading(false);
+      return;
     }
+    const reqId = ++reqRef.current;
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+
+    const idsStr = selectedPeople.map((p) => p.id).join(',');
+    setSearchParams({ ids: idsStr }, { replace: true });
+
+    fetchByCast(
+      { ids: idsStr, match: matchMode, type: mediaType },
+      { signal: controller.signal }
+    )
+      .then((res) => {
+        if (reqRef.current !== reqId) return;
+        setResults(res || []);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (reqRef.current !== reqId || err?.code === 'ERR_CANCELED') return;
+        setError('Could not load shared credits.');
+        setLoading(false);
+      });
+
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedPeople, matchMode, mediaType]);
+
+  const addPerson = (person) => {
+    if (selectedPeople.some((p) => p.id === person.id) || selectedPeople.length >= 4) return;
+    setSelectedPeople((prev) => [...prev, person]);
+    setQuery('');
+    setSuggestions([]);
+  };
+
+  const removePerson = (id) => {
+    const next = selectedPeople.filter((p) => p.id !== id);
+    setSelectedPeople(next);
+    if (next.length === 0) setSearchParams({}, { replace: true });
   };
 
   return (
-    <motion.div 
-      variants={pageVariants}
-      initial="initial"
-      animate="in"
-      exit="out"
-      className="bg-[#050505] min-h-screen pt-28 pb-20 px-4 md:px-12 relative z-10"
-    >
-      <div className="max-w-7xl mx-auto">
-        <div className="text-center py-10 mb-8">
-          <motion.h1 
-            initial={{ opacity: 0, y: -20 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="text-5xl md:text-7xl font-display font-medium mb-6 text-white uppercase tracking-wider drop-shadow-md"
-          >
-            Cast <span className="text-brand-yellow font-bold">Mixer</span>
-          </motion.h1>
-          <motion.p 
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.1 }}
-            className="text-gray-400 text-lg md:text-xl font-light"
-          >
-            Select your favorite actors to uncover their shared cinematic universe.
-          </motion.p>
+    <RouteShell className="max-w-[1480px] mx-auto px-4 sm:px-6 min-[1121px]:px-[6vw] py-10 pb-24 space-y-8">
+      <header className="space-y-2">
+        <p className="eyebrow">Actors & Directors</p>
+        <h1 className="font-display text-5xl sm:text-7xl text-[#fbf7ef]">CAST MIXER</h1>
+        <p className="text-sm text-[#b5b6ba] max-w-2xl">
+          Select up to four actors or directors to discover shared films or TV series.
+        </p>
+      </header>
+
+      <section className="rounded-2xl bg-[#151617] border border-white/10 p-6 space-y-5">
+        <div className="relative max-w-xl">
+          <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-[#b5b6ba]" aria-hidden="true" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            disabled={selectedPeople.length >= 4}
+            placeholder={selectedPeople.length >= 4 ? 'Maximum 4 people selected' : 'Search actor or director…'}
+            aria-label="Search actor or director"
+            className="w-full rounded-full bg-[#0c0d0e] border border-white/15 focus:border-[#ffad61] pl-11 pr-4 py-3 text-sm text-[#fbf7ef]"
+          />
+
+          {suggestions.length > 0 && (
+            <ul
+              role="listbox"
+              aria-label="Matching people"
+              className="absolute z-30 mt-2 w-full rounded-2xl bg-[#151617] border border-white/15 shadow-2xl max-h-72 overflow-y-auto divide-y divide-white/10"
+            >
+              {suggestions.map((p) => {
+                const avatar = getProfileUrl(p.profilePath, 'w185');
+                return (
+                  <li key={p.id}>
+                    <button
+                      type="button"
+                      onClick={() => addPerson(p)}
+                      className="w-full flex items-center gap-3 p-3 text-left hover:bg-white/10"
+                    >
+                      {avatar ? (
+                        <img src={avatar} alt="" className="w-10 h-10 rounded-full object-cover shrink-0" />
+                      ) : (
+                        <div className="w-10 h-10 rounded-full bg-[#0c0d0e] flex items-center justify-center shrink-0">
+                          <UserRound size={16} className="text-[#ffad61]" aria-hidden="true" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-[#fbf7ef] truncate">{p.name}</p>
+                        <p className="text-xs text-[#b5b6ba] truncate">
+                          {[p.knownForDepartment, p.knownFor].filter(Boolean).join(' · ')}
+                        </p>
+                      </div>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
 
-        {/* Caster Controls */}
-        <motion.div 
-          initial={{ opacity: 0, scale: 0.95 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ delay: 0.2 }}
-          className="bg-white/5 backdrop-blur-xl rounded-3xl p-8 md:p-12 shadow-2xl border border-white/10 max-w-3xl mx-auto mb-20 relative overflow-visible"
-        >
-          {/* Subtle bg glow */}
-          <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full h-1/2 bg-brand-yellow/5 blur-[100px] pointer-events-none -z-10"></div>
-
-          {/* Search Input */}
-          <div className="relative mb-8 z-20">
-            <div className="absolute inset-y-0 left-6 flex items-center pointer-events-none">
-              <Search className="text-gray-400" size={20} />
-            </div>
-            <input 
-              type="text" 
-              value={query}
-              onChange={searchActors}
-              placeholder="Search for an actor (e.g. Leonardo DiCaprio)..."
-              className="w-full bg-black/60 border border-white/10 rounded-full py-5 pl-14 pr-6 text-white font-display text-lg placeholder-gray-500 focus:outline-none focus:border-brand-yellow focus:ring-1 focus:ring-brand-yellow transition-all shadow-inner"
-            />
-            
-            {/* Dropdown */}
-            <AnimatePresence>
-              {results.length > 0 && (
-                <motion.div 
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: 10 }}
-                  className="absolute top-full left-0 right-0 mt-3 bg-[#111] border border-white/10 rounded-2xl shadow-2xl overflow-hidden max-h-72 overflow-y-auto w-full z-50 backdrop-blur-xl"
-                >
-                  {results.map(person => (
-                    <button
-                      key={person.id}
-                      onClick={() => addActor(person)}
-                      className="w-full text-left p-4 hover:bg-white/5 flex items-center gap-4 transition-colors border-b border-white/5 last:border-0"
-                    >
-                       {person.profilePath ? (
-                         <img src={`https://image.tmdb.org/t/p/w45${person.profilePath}`} alt={person.name} className="w-12 h-12 rounded-full object-cover border border-white/10 shadow-md" />
-                       ) : (
-                         <div className="w-12 h-12 rounded-full bg-gray-800 border border-white/10 flex items-center justify-center text-sm font-bold text-gray-400 font-display shadow-md">
-                           {person.name.charAt(0)}
-                         </div>
-                       )}
-                       <div>
-                         <p className="font-display font-medium text-white text-lg tracking-wide">{person.name}</p>
-                         <p className="text-sm text-gray-500 truncate w-64 md:w-80 font-display">{person.knownFor}</p>
-                       </div>
-                       <Plus size={20} className="ml-auto text-brand-yellow opacity-50 hover:opacity-100 transition-opacity" />
-                    </button>
-                  ))}
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-
-          {/* Selected Pills */}
-          <div className="flex flex-wrap gap-3 min-h-[60px] relative z-10 w-full">
-            {selectedCast.length === 0 && (
-              <p className="text-gray-500 font-display text-sm w-full text-center py-4 uppercase tracking-widest border border-dashed border-white/10 rounded-xl">
-                The stage is empty. Cast someone.
-              </p>
-            )}
-            <AnimatePresence>
-              {selectedCast.map(actor => (
-                <motion.div 
-                  key={actor.id} 
-                  initial={{ opacity: 0, scale: 0.8 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.8 }}
-                  className="flex items-center gap-2 bg-brand-yellow/10 border border-brand-yellow/30 pl-2 pr-3 py-1.5 rounded-full shadow-[0_0_15px_rgba(255,215,0,0.1)]"
-                >
-                   {actor.profilePath ? (
-                     <img src={`https://image.tmdb.org/t/p/w45${actor.profilePath}`} alt="" className="w-8 h-8 rounded-full object-cover border border-brand-yellow/50" />
-                   ) : (
-                     <div className="w-8 h-8 rounded-full bg-brand-yellow/20 flex items-center justify-center border border-brand-yellow/50 text-xs font-bold font-display text-brand-yellow">
-                       {actor.name.charAt(0)}
-                     </div>
-                   )}
-                   <span className="text-brand-yellow font-display font-medium text-sm tracking-wide ml-1">{actor.name}</span>
-                   <button 
-                     onClick={() => removeActor(actor.id)} 
-                     className="hover:bg-brand-yellow/30 p-1 rounded-full text-brand-yellow transition-colors ml-1"
-                   >
-                     <X size={14} />
-                   </button>
-                </motion.div>
-              ))}
-            </AnimatePresence>
-          </div>
-        </motion.div>
-
-        {/* Results */}
-        <AnimatePresence mode="wait">
-          {(selectedCast.length > 0 || loading) && (
-            <motion.div 
-              initial={{ opacity: 0, y: 40 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -40 }}
-              className="mt-12"
-            >
-              {movies.length > 0 && !loading && (
-                <h2 className="text-2xl font-display font-medium text-white mb-8 pl-2 border-l-4 border-brand-yellow uppercase tracking-widest">
-                  Shared Filmography
-                </h2>
-              )}
-
-              <motion.div 
-                variants={containerVariants}
-                initial="hidden"
-                animate="show"
-                className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-6 md:gap-8"
+        {/* Selected Chips */}
+        {selectedPeople.length > 0 && (
+          <div className="flex flex-wrap gap-2.5">
+            {selectedPeople.map((p) => (
+              <div
+                key={p.id}
+                className="inline-flex items-center gap-2 rounded-full bg-[#0c0d0e] border border-[#ffad61]/50 pl-3 pr-1.5 py-1.5"
               >
-                {loading && Array(10).fill(0).map((_, i) => (
-                  <motion.div variants={itemVariants} key={`skeleton-${i}`}>
-                    <MovieCardSkeleton />
-                  </motion.div>
-                ))}
-                
-                {!loading && movies.map((movie) => (
-                  <motion.div variants={itemVariants} key={movie.sourceId}>
-                    <Link
-                      to={`/movies/${movie.sourceId}`}
-                      className="group block relative"
-                    >
-                      {/* Glow Backdrop */}
-                      <div className="absolute inset-0 bg-brand-yellow/0 group-hover:bg-brand-yellow/20 translate-y-2 rounded-xl blur-xl transition-all duration-500 -z-10"></div>
-                      
-                      <div className="rounded-xl overflow-hidden bg-[#111] aspect-[2/3] mb-3 border border-white/5 shadow-2xl relative z-10 transition-transform duration-500 group-hover:-translate-y-2 group-hover:scale-[1.02]">
-                        <img
-                          src={movie.posterPath ? `https://image.tmdb.org/t/p/w500${movie.posterPath}` : "/placeholder-poster.png"}
-                          alt={movie.title}
-                          className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-[#050505]/90 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-end justify-center pb-6">
-                           <Play className="text-white fill-white drop-shadow-[0_0_15px_rgba(255,255,255,0.5)] transform scale-0 group-hover:scale-100 transition-transform duration-300 delay-100" size={40} />
-                        </div>
-                      </div>
-                      
-                      <div className="px-1 relative z-10">
-                         <h3 className="font-display font-medium text-white line-clamp-1 group-hover:text-brand-yellow transition-colors text-lg tracking-wide">{movie.title}</h3>
-                         <p className="text-sm text-gray-500 font-display mt-1">{movie.releaseDate?.split("-")[0]}</p>
-                      </div>
-                    </Link>
-                  </motion.div>
-                ))}
-              </motion.div>
-              
-              {!loading && movies.length === 0 && selectedCast.length > 0 && (
-                 <motion.div 
-                   initial={{ opacity: 0 }}
-                   animate={{ opacity: 1 }}
-                   className="text-center py-20 bg-white/5 rounded-2xl border border-white/5 mt-8"
-                  >
-                    <Users className="mx-auto h-20 w-20 text-gray-600 mb-6" />
-                    <p className="text-gray-400 text-2xl font-display font-medium tracking-wide">No crossover films found.</p>
-                    <p className="text-gray-500 mt-4 text-lg">These actors haven't shared the screen in our records.</p>
-                 </motion.div>
-              )}
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-    </motion.div>
-  );
-};
+                <Link to={`/people/${p.id}`} className="text-xs font-bold text-[#fbf7ef] hover:text-[#ffad61]">
+                  {p.name}
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => removePerson(p.id)}
+                  aria-label={`Remove ${p.name}`}
+                  className="w-6 h-6 rounded-full flex items-center justify-center hover:bg-white/15 text-[#b5b6ba]"
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
 
-export default CastMixer;
+        <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-white/10">
+          <div className="flex gap-2">
+            {['movie', 'tv'].map((t) => (
+              <button
+                key={t}
+                type="button"
+                aria-pressed={mediaType === t}
+                onClick={() => setMediaType(t)}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-bold min-h-[36px] ${
+                  mediaType === t ? 'bg-[#ffad61] text-[#101414]' : 'bg-[#0c0d0e] text-[#fbf7ef] border border-white/15'
+                }`}
+              >
+                {t === 'movie' ? 'Movies' : 'TV Series'}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex gap-2">
+            {['all', 'any'].map((m) => (
+              <button
+                key={m}
+                type="button"
+                aria-pressed={matchMode === m}
+                onClick={() => setMatchMode(m)}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-bold min-h-[36px] ${
+                  matchMode === m ? 'bg-[#ffad61] text-[#101414]' : 'bg-[#0c0d0e] text-[#fbf7ef] border border-white/15'
+                }`}
+              >
+                {m === 'all' ? 'All selected' : 'Any selected'}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {selectedPeople.length === 0 ? (
+        <EmptyState
+          title="Pick at least one actor or director"
+          message="Search above to add up to four people and explore their shared filmography."
+        />
+      ) : loading ? (
+        <CardGridSkeleton count={8} aspect="portrait" />
+      ) : error ? (
+        <SectionError title="Could not load credits" message={error} />
+      ) : results.length === 0 ? (
+        <EmptyState
+          title="No shared credits found"
+          message={
+            matchMode === 'all' && selectedPeople.length > 1
+              ? 'These people do not appear together in the same title. Try switching to Any selected.'
+              : 'No matching credits found.'
+          }
+          actionLabel={matchMode === 'all' ? 'Switch to Any selected' : 'Clear all'}
+          onAction={() => (matchMode === 'all' ? setMatchMode('any') : setSelectedPeople([]))}
+        />
+      ) : (
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+          {results.map((item) => (
+            <MediaCard
+              key={item.key}
+              item={item}
+              aspect="portrait"
+              subtitle={
+                item.matchedPeople?.length
+                  ? item.matchedPeople.map((mp) => `${mp.name} (${mp.roles?.join(', ') || 'Credit'})`).join(' · ')
+                  : null
+              }
+            />
+          ))}
+        </div>
+      )}
+    </RouteShell>
+  );
+}
