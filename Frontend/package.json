@@ -18,7 +18,8 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.28.0",
-    "tailwindcss": "^4.1.12"
+    "tailwindcss": "^4.1.12",
+    "@sentry/react": "^8.9.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.33.0",
